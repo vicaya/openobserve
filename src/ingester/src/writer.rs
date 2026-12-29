@@ -62,6 +62,8 @@ pub struct Writer {
     wal: Arc<RwLock<WalWriter>>,
     memtable: Arc<RwLock<MemTable>>,
     next_seq: AtomicU64,
+    /// Counts WAL files that were replaced because a sync failed.
+    failed_wals: AtomicU64,
     created_at: AtomicI64,
     write_queue: Arc<mpsc::Sender<(WriterSignal, crate::ProcessedBatch, bool)>>,
 }
@@ -341,6 +343,7 @@ impl Writer {
             )),
             memtable: Arc::new(RwLock::new(MemTable::new())),
             next_seq,
+            failed_wals: AtomicU64::new(0),
             created_at: AtomicI64::new(now),
             write_queue: Arc::new(tx),
         };
@@ -537,11 +540,15 @@ impl Writer {
             wal.write(&entry).context(WalSnafu)?;
             tokio::task::coop::consume_budget().await;
         }
-        drop(wal);
 
         // Write into Memtable - pure IO, no CPU-intensive processing
         let start = std::time::Instant::now();
+        let failed_wals = self.failed_wals.load(Ordering::SeqCst);
+        let (wal_end, _) = wal.size();
+        // keep the WAL lock until the memtable is locked: a rotation in between would delete the
+        // WAL file holding this batch while the batch sits in the next memtable
         let mut mem = self.memtable.write().await;
+        drop(wal);
         let mem_lock_time = start.elapsed().as_millis() as f64;
         metrics::INGEST_MEMTABLE_LOCK_TIME
             .with_label_values(&[&self.key.org_id])
@@ -557,9 +564,24 @@ impl Writer {
 
         // Check fsync
         if fsync {
+            let delay = get_config().common.wal_fsync_delay_ms;
+            if delay > 0 {
+                // let more batches arrive, so that one sync covers all of them
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            // a rotation in the meantime has synced the old file, so syncing the new one is
+            // harmless
             let mut wal = self.wal.write().await;
-            wal.sync().context(WalSnafu)?;
-            drop(wal);
+            wal.sync_to(wal_end).context(WalSnafu)?;
+            // this file may be the replacement of the one that holds the batch
+            if self.failed_wals.load(Ordering::SeqCst) != failed_wals {
+                return Err(Error::WalError {
+                    source: wal::Error::FileSync {
+                        source: std::io::Error::other("the WAL file was replaced unsynced"),
+                        path: wal.path().clone(),
+                    },
+                });
+            }
         }
 
         Ok(())
@@ -567,10 +589,14 @@ impl Writer {
 
     // rotate is used to rotate the wal and memtable if the size exceeds the threshold
     async fn rotate(&self, entry_bytes_size: usize, entry_batch_size: usize) -> Result<()> {
-        let wal_size = self.wal.read().await.size();
-        if !self
-            .should_rotate(wal_size, entry_bytes_size, entry_batch_size)
-            .await
+        let (wal_size, sync_failed) = {
+            let wal = self.wal.read().await;
+            (wal.size(), wal.sync_failed())
+        };
+        if !sync_failed
+            && !self
+                .should_rotate(wal_size, entry_bytes_size, entry_batch_size)
+                .await
         {
             return Ok(());
         }
@@ -583,9 +609,10 @@ impl Writer {
             .with_label_values(&[&self.key.org_id])
             .observe(wal_lock_time);
         // check again to avoid race condition
-        if !self
-            .should_rotate(wal.size(), entry_bytes_size, entry_batch_size)
-            .await
+        if !wal.sync_failed()
+            && !self
+                .should_rotate(wal.size(), entry_bytes_size, entry_batch_size)
+                .await
         {
             return Ok(());
         }
@@ -617,7 +644,14 @@ impl Writer {
             None,
         )
         .context(WalSnafu)?;
-        wal.sync().context(WalSnafu)?; // sync wal before rotation
+        if let Err(e) = wal.sync() {
+            if !wal.sync_failed() {
+                return Err(e).context(WalSnafu);
+            }
+            // go on: the memtable still has the rows, and none of the unsynced ones was acked
+            log::error!("[INGESTER:MEM] replace wal file after a failed sync: {e}");
+            self.failed_wals.fetch_add(1, Ordering::SeqCst);
+        }
         let old_wal = std::mem::replace(&mut *wal, new_wal);
         drop(wal);
 

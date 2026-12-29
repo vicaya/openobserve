@@ -14,7 +14,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock as Lazy},
 };
 
@@ -24,7 +24,7 @@ use config::{
 };
 use hashbrown::HashSet;
 use snafu::ResultExt;
-use tokio::{fs, sync::mpsc};
+use tokio::{fs, io::AsyncWriteExt, sync::mpsc};
 
 use crate::{
     ReadRecordBatchEntry,
@@ -112,6 +112,28 @@ async fn remove_file_if_exists(path: &PathBuf) -> Result<bool> {
 }
 
 /// Rename a tmp file to `.parquet`, returning false if its stream deleted it first.
+/// The lock file must appear complete and after the `dumped` files are durable: recovery deletes
+/// the WAL file on sight of it, even if the list inside was cut short.
+async fn write_lock_file<'a>(
+    path: &Path,
+    data: &str,
+    dumped: impl Iterator<Item = &'a Path>,
+) -> Result<()> {
+    wal::sync_parent_dirs(dumped).context(WriteDataSnafu)?;
+    let tmp_path = path.with_extension("lock.tmp");
+    let mut file = fs::File::create(&tmp_path).await.context(WriteDataSnafu)?;
+    file.write_all(data.as_bytes())
+        .await
+        .context(WriteDataSnafu)?;
+    file.flush().await.context(WriteDataSnafu)?;
+    if !config::get_config().common.wal_fsync_disabled {
+        file.sync_all().await.context(WriteDataSnafu)?;
+    }
+    drop(file);
+    fs::rename(&tmp_path, path).await.context(WriteDataSnafu)?;
+    wal::sync_parent_dirs([path]).context(WriteDataSnafu)
+}
+
 async fn rename_tmp_file(path: &PathBuf) -> Result<bool> {
     match fs::rename(path, path.with_extension("parquet")).await {
         Ok(_) => Ok(true),
@@ -158,9 +180,12 @@ impl Immutable {
             .map(|(p, ..)| p.to_string_lossy())
             .collect::<Vec<_>>()
             .join("\n");
-        fs::write(&done_path, lock_data.as_bytes())
-            .await
-            .context(WriteDataSnafu)?;
+        write_lock_file(
+            &done_path,
+            &lock_data,
+            paths.iter().map(|(p, ..)| p.as_path()),
+        )
+        .await?;
         // 3. delete wal file. if it is already gone, another persist (the wal
         // replay task) won the race and the data is already persisted:
         // discard our dumped files instead of renaming them, otherwise the
@@ -179,6 +204,7 @@ impl Immutable {
             return Ok(persist_stat);
         }
         // 4. rename the tmp files to parquet files
+        let dirs = paths.iter().map(|(p, ..)| p.clone()).collect::<Vec<_>>();
         for (path, stat) in paths {
             // counted even when skipped: the whole memtable is released either way
             persist_stat += stat;
@@ -189,7 +215,8 @@ impl Immutable {
                 );
             }
         }
-        // 5. delete the lock file
+        // 5. delete the lock file, once the renames it would redo are durable
+        wal::sync_parent_dirs(dirs.iter().map(|p| p.as_path())).context(WriteDataSnafu)?;
         remove_file_if_exists(&done_path).await?;
         Ok(persist_stat)
     }
@@ -231,9 +258,12 @@ impl Immutable {
             .map(|p| p.tmp_path.to_string_lossy())
             .collect::<Vec<_>>()
             .join("\n");
-        fs::write(&done_path, lock_data.as_bytes())
-            .await
-            .context(WriteDataSnafu)?;
+        write_lock_file(
+            &done_path,
+            &lock_data,
+            finished.iter().map(|p| p.tmp_path.as_path()),
+        )
+        .await?;
         // 3. delete wal file. if it is already gone, another persist won the
         // race: discard our tmp packs to avoid duplicating the data
         if !remove_file_if_exists(wal_path).await? {
@@ -270,7 +300,8 @@ impl Immutable {
                 pack.footer.segments.len(),
             );
         }
-        // 5. delete the lock file
+        // 5. delete the lock file, once the renames it would redo are durable
+        wal::sync_parent_dirs(finished.iter().map(|p| p.path.as_path())).context(WriteDataSnafu)?;
         remove_file_if_exists(&done_path).await?;
 
         // update metrics

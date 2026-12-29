@@ -295,7 +295,9 @@ impl ObjectStore for Local {
 fn init_client(root_dir: &str) -> Box<dyn object_store::ObjectStore> {
     Box::new(
         LocalFileSystem::new_with_prefix(std::path::Path::new(root_dir).to_str().unwrap())
-            .expect("Error creating local file system"),
+            .expect("Error creating local file system")
+            // the WAL copy is deleted once a file is stored here
+            .with_fsync(!config::get_config().common.wal_fsync_disabled),
     )
 }
 

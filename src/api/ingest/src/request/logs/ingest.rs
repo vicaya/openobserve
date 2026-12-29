@@ -70,6 +70,21 @@ fn kinesis_error_status(e: &infra::errors::Error) -> StatusCode {
     }
 }
 
+/// Clients drop their copy on a 200, so a failed write must not get one. Rejected records still do,
+/// since a retry would only be rejected again.
+fn json_ingest_reply(resp: IngestionResponse) -> Response {
+    let status = if resp.write_failed {
+        resp.write_status
+            .and_then(|status| StatusCode::from_u16(status).ok())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+    } else if resp.code == 503 {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        return MetaHttpResponse::json(resp);
+    };
+    (status, Json(resp)).into_response()
+}
+
 /// Firehose and Pub/Sub push ack on a 200, so rows lost to a rejection or a failed write get none.
 fn undelivered_status(resp: &IngestionResponse) -> Option<(StatusCode, String)> {
     if resp.write_failed {
@@ -259,10 +274,7 @@ pub async fn multi(
     )
     .await
     {
-        Ok(v) => match v.code {
-            503 => (StatusCode::SERVICE_UNAVAILABLE, Json(v)).into_response(),
-            _ => MetaHttpResponse::json(v),
-        },
+        Ok(v) => json_ingest_reply(v),
         Err(e) => {
             // we do not want to log trial period expired errors
             if !matches!(e, infra::errors::Error::TrialPeriodExpired) {
@@ -343,10 +355,7 @@ pub async fn json(
     )
     .await
     {
-        Ok(v) => match v.code {
-            503 => (StatusCode::SERVICE_UNAVAILABLE, Json(v)).into_response(),
-            _ => MetaHttpResponse::json(v),
-        },
+        Ok(v) => json_ingest_reply(v),
         Err(e) => {
             // we do not want to log trial period expired errors
             if !matches!(e, infra::errors::Error::TrialPeriodExpired) {
@@ -821,6 +830,19 @@ mod tests {
         assert_eq!(
             status(written(0, 0, 0).with_stream_skipped(true)),
             Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+    }
+
+    #[test]
+    fn json_ingest_reply_fails_when_the_write_failed() {
+        let status = |resp: IngestionResponse| json_ingest_reply(resp).status();
+        assert_eq!(status(written(10, 0, 0)), StatusCode::OK);
+        assert_eq!(status(written(0, 3, 0)), StatusCode::OK);
+        let failed = || written(10, 0, 0).with_write_failed(true);
+        assert_eq!(status(failed()), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            status(failed().with_write_status(Some(503))),
+            StatusCode::SERVICE_UNAVAILABLE
         );
     }
 

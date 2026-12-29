@@ -16,7 +16,7 @@
 use std::{
     fs::{File, create_dir_all},
     io::{BufRead, BufReader},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -97,6 +97,7 @@ pub(crate) async fn check_uncompleted_lock_files() -> Result<()> {
                     .context(RenameFileSnafu { path: par_file })?;
             }
         }
+        wal::sync_parent_dirs(par_files.iter().map(Path::new)).context(WriteDataSnafu)?;
         // delete the .lock file
         log::warn!("delete lock file: {lock_file:?}");
         std::fs::remove_file(lock_file).context(DeleteFileSnafu {

@@ -17,7 +17,10 @@ mod errors;
 mod reader;
 mod writer;
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+};
 
 pub use errors::*;
 pub use reader::Reader;
@@ -59,6 +62,45 @@ pub fn build_file_path(
     path
 }
 
+/// Makes the directory entries of `files` durable, up to the WAL directory. Does nothing when
+/// fsync is disabled.
+pub fn sync_parent_dirs<'a>(files: impl IntoIterator<Item = &'a Path>) -> std::io::Result<()> {
+    let cfg = config::get_config();
+    if cfg.common.wal_fsync_disabled {
+        return Ok(());
+    }
+    sync_dirs_up_to(files, Path::new(&cfg.common.data_wal_dir))
+}
+
+fn sync_dirs_up_to<'a>(
+    files: impl IntoIterator<Item = &'a Path>,
+    root: &Path,
+) -> std::io::Result<()> {
+    let mut dirs = BTreeSet::new();
+    for file in files {
+        for (depth, dir) in file.ancestors().skip(1).enumerate() {
+            // the file's own directory is always synced, even outside of `root`
+            if dir.as_os_str().is_empty() || (depth > 0 && !dir.starts_with(root)) {
+                break;
+            }
+            if !dirs.insert(dir) {
+                break;
+            }
+        }
+    }
+    // Windows cannot open a directory as a file
+    #[cfg(unix)]
+    for dir in dirs {
+        match std::fs::File::open(dir) {
+            Ok(dir) => dir.sync_all()?,
+            // the upload job removes directories that it has emptied
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +137,62 @@ mod tests {
         let pos: FilePosition = 42;
         let r = ReadFrom::Checkpoint(pos);
         assert_eq!(r, ReadFrom::Checkpoint(42));
+    }
+
+    #[test]
+    fn test_sync_dirs_up_to() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("a/b");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (kept, gone) = (dir.join("1.wal"), root.path().join("gone/2.wal"));
+        // a directory that was removed meanwhile is not an error
+        sync_dirs_up_to([kept.as_path(), gone.as_path()], root.path()).unwrap();
+        sync_dirs_up_to([kept.as_path()], Path::new("/elsewhere")).unwrap();
+    }
+
+    #[test]
+    fn test_a_wal_cut_short_anywhere_keeps_its_complete_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.wal");
+        let (mut writer, _) = Writer::new(path.clone(), 0, 1024, None).unwrap();
+        writer.write(b"first").unwrap();
+        let first_end = writer.size().0;
+        writer.write(b"second").unwrap();
+        writer.sync().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        // the file header is longer than what `size` counts for it
+        let first_end = first_end + bytes.len() - writer.size().0;
+        for len in first_end..bytes.len() {
+            let cut = dir.path().join("cut.wal");
+            std::fs::write(&cut, &bytes[..len]).unwrap();
+            let mut reader = Reader::from_path(&cut).unwrap();
+            assert_eq!(reader.read_entry().unwrap().unwrap(), b"first");
+            // a damaged entry is skipped by replay, any other error stops it
+            match reader.read_entry() {
+                Ok(None)
+                | Err(Error::UnableToReadData { .. })
+                | Err(Error::LengthMismatch { .. })
+                | Err(Error::ChecksumMismatch { .. }) => {}
+                other => panic!("cut at {len}: {other:?}"),
+            }
+            assert!(reader.read_entry().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn test_sync_to_skips_what_an_earlier_sync_covered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.wal");
+        let (mut writer, _) = Writer::new(path.clone(), 0, 1024, None).unwrap();
+        let on_disk = || std::fs::metadata(&path).unwrap().len();
+        writer.write(b"first").unwrap();
+        let first = writer.size().0;
+        writer.sync_to(first).unwrap();
+        let synced = on_disk();
+        writer.write(b"second").unwrap();
+        writer.sync_to(first).unwrap();
+        assert_eq!(on_disk(), synced);
+        writer.sync_to(writer.size().0).unwrap();
+        assert!(on_disk() > synced);
     }
 }

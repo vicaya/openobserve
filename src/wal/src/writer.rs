@@ -33,6 +33,9 @@ pub struct Writer {
     uncompressed_bytes_written: usize,
     buffer: Vec<u8>,
     synced: bool,
+    synced_bytes: usize,
+    /// The kernel may drop pages it failed to sync and report success on the next try.
+    sync_failed: bool,
 }
 
 impl Writer {
@@ -88,6 +91,7 @@ impl Writer {
             _ = remove_file(&path);
             return Err(Error::WriteFileType { source: e });
         }
+        crate::sync_parent_dirs([path.as_ref()]).context(FileSyncSnafu { path: path.clone() })?;
 
         Ok((
             Self {
@@ -97,6 +101,8 @@ impl Writer {
                 uncompressed_bytes_written: bytes_written,
                 buffer: Vec::with_capacity(buffer_size),
                 synced: true,
+                synced_bytes: bytes_written,
+                sync_failed: false,
             },
             header_len as usize,
         ))
@@ -178,12 +184,32 @@ impl Writer {
             path: self.path.clone(),
         })?;
         if !config::get_config().common.wal_fsync_disabled {
-            self.f.get_ref().sync_data().context(FileSyncSnafu {
+            let result = if self.sync_failed {
+                Err(io::Error::other("an earlier sync of this file failed"))
+            } else {
+                self.f.get_ref().sync_data()
+            };
+            self.sync_failed = result.is_err();
+            result.context(FileSyncSnafu {
                 path: self.path.clone(),
             })?;
         }
         self.synced = true;
+        self.synced_bytes = self.bytes_written;
         Ok(())
+    }
+
+    /// Syncs unless an earlier sync already covered the first `end` bytes, as counted by `size`.
+    pub fn sync_to(&mut self, end: usize) -> Result<()> {
+        if self.synced_bytes >= end {
+            return Ok(());
+        }
+        self.sync()
+    }
+
+    /// Whether the file can no longer be made durable and has to be replaced.
+    pub fn sync_failed(&self) -> bool {
+        self.sync_failed
     }
 
     pub fn close(&mut self) -> Result<()> {

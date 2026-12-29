@@ -64,10 +64,16 @@ fn connect_rw() -> Pool<Sqlite> {
     let idle_timeout = zero_or(cfg.limit.sql_db_connections_idle_timeout, 600);
     let max_lifetime = zero_or(cfg.limit.sql_db_connections_max_lifetime, 1800);
 
+    // NORMAL can lose the latest commits on power loss, and with them the only record of a file
+    let synchronous = if cfg.common.wal_fsync_disabled {
+        SqliteSynchronous::Normal
+    } else {
+        SqliteSynchronous::Full
+    };
     let db_opts = SqliteConnectOptions::from_str(&url)
         .expect("sqlite connect options create failed")
         .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
+        .synchronous(synchronous)
         .locking_mode(SqliteLockingMode::Normal)
         .busy_timeout(Duration::from_secs(acquire_timeout))
         .create_if_missing(true);

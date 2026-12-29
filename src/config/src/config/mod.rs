@@ -2601,6 +2601,12 @@ pub struct Common {
     #[env_config(name = "ZO_WAL_FSYNC_DISABLED", default = true)]
     pub wal_fsync_disabled: bool,
     #[env_config(
+        name = "ZO_WAL_FSYNC_DELAY_MS",
+        default = 0,
+        help = "Wait this long before an fsync, so that one covers many small requests. Delays every reply"
+    )]
+    pub wal_fsync_delay_ms: u64,
+    #[env_config(
         name = "ZO_WAL_WRITE_QUEUE_ENABLED",
         default = false,
         help = "Enable write queue for WAL"

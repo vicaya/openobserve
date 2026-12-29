@@ -171,11 +171,11 @@ where
 
         // Time length reading
         let length_start = std::time::Instant::now();
-        let expected_len = self
-            .f
-            .read_u32::<BigEndian>()
-            .context(UnableToReadLengthSnafu)?
-            .into();
+        let expected_len = match self.f.read_u32::<BigEndian>() {
+            // power loss can cut the last record short anywhere, also inside its length
+            Err(ref e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok((None, 0)),
+            other => other.context(UnableToReadLengthSnafu)?.into(),
+        };
         let length_read_duration = length_start.elapsed();
 
         if expected_len == 0 {

@@ -366,7 +366,12 @@ async fn write_par_file(path: &Path, data: &[u8]) -> Result<()> {
     let mut f = create_file(path).await?;
     f.write_all(data).await.context(WriteFileSnafu { path })?;
     // tokio writes on a blocking task; without flush, the .parquet rename can publish a short file
-    f.flush().await.context(WriteFileSnafu { path })
+    f.flush().await.context(WriteFileSnafu { path })?;
+    // the WAL file with the same rows is deleted next
+    if !config::get_config().common.wal_fsync_disabled {
+        f.sync_all().await.context(WriteFileSnafu { path })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

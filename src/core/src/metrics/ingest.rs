@@ -520,8 +520,7 @@ pub(super) async fn write_streams(
         }
         let stream_names: Vec<&str> = written.iter().map(|(name, _)| name.as_str()).collect();
 
-        // for performance issue, we will flush all when the app shutdown
-        let fsync = false;
+        let fsync = !get_config().common.wal_fsync_disabled;
         let t = Instant::now();
         // every writer index in `streams` was inserted into `writers` alongside it
         write_entries(&writers[&writer_idx], &stream_names, entries, fsync).await?;

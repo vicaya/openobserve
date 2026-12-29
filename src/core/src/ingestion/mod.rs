@@ -747,7 +747,8 @@ async fn write_entries_inner(
     synced: bool,
 ) -> Result<RequestStats> {
     let req_stats = entries_request_stats(&entries);
-    let written = if synced {
+    // with fsync on, an ack promises durability, so it must not come from the write queue either
+    let written = if synced || !config::get_config().common.wal_fsync_disabled {
         writer.write_batch_synced(entries).await
     } else {
         writer.write_batch(entries, fsync).await
