@@ -15,11 +15,16 @@
 
 //! Prototype: one log stream in a Lance table that is written through MemWAL.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 
-use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
+use arrow_array::{Array, Int64Array, RecordBatch, StringArray, cast::AsArray};
 use arrow_schema::{DataType, Field, Schema};
 use datafusion_expr::{col, lit};
+use futures_util::TryStreamExt;
 use lance::{
     Dataset, Error, Result,
     dataset::{
@@ -46,9 +51,14 @@ use uuid::Uuid;
 const ID: &str = "_id";
 const TIMESTAMP: &str = "_timestamp";
 const TEXT: &str = "_all";
+/// What the histogram on the logs page is split by.
+const LEVEL: &str = "_level";
 const SOURCE: &str = "_source";
 const TEXT_INDEX: &str = "_all_fts";
 const SHARD: Uuid = Uuid::from_u128(1);
+
+/// Counts by start of the bucket and level.
+pub type Histogram = BTreeMap<i64, BTreeMap<String, u64>>;
 
 pub struct Row {
     /// A row replaces an earlier one with the same id, so a resent record is stored once.
@@ -56,6 +66,7 @@ pub struct Row {
     pub timestamp: i64,
     /// What a full text search looks at.
     pub text: String,
+    pub level: Option<String>,
     /// The whole record as JSON.
     pub source: String,
 }
@@ -123,6 +134,33 @@ impl LanceStore {
     pub async fn count_ranked(&self, text: &str) -> Result<u64> {
         let scanner = self.scanner().await?.full_text_search(match_all(text))?;
         scanner.count_rows().await
+    }
+
+    /// Rows per `width` microseconds and level, what the logs page shows when it opens.
+    pub async fn histogram(&self, time: Range<i64>, width: i64) -> Result<Histogram> {
+        let filter = col(TIMESTAMP)
+            .gt_eq(lit(time.start))
+            .and(col(TIMESTAMP).lt(lit(time.end)));
+        let scanner = self
+            .scanner()
+            .await?
+            .filter_expr(filter)
+            .project(&[TIMESTAMP, LEVEL])?;
+        let mut batches = scanner.try_into_stream().await?;
+        let mut histogram = Histogram::new();
+        while let Some(batch) = batches.try_next().await? {
+            let times: &Int64Array = batch.column(0).as_primitive();
+            let levels: &StringArray = batch.column(1).as_string();
+            for (time, level) in times.values().iter().zip(levels) {
+                let bucket = histogram.entry(time - time % width).or_default();
+                let level = level.unwrap_or_default();
+                match bucket.get_mut(level) {
+                    Some(count) => *count += 1,
+                    None => _ = bucket.insert(level.to_string(), 1),
+                }
+            }
+        }
+        Ok(histogram)
     }
 
     /// Bytes that the rows and indexes in memory take.
@@ -254,6 +292,7 @@ fn schema() -> Arc<Schema> {
         Field::new(ID, DataType::Utf8, false).with_metadata(key),
         Field::new(TIMESTAMP, DataType::Int64, false),
         Field::new(TEXT, DataType::Utf8, false),
+        Field::new(LEVEL, DataType::Utf8, true),
         Field::new(SOURCE, DataType::Utf8, false),
     ]))
 }
@@ -267,6 +306,9 @@ fn to_batch(rows: &[Row]) -> Result<RecordBatch> {
         // contains_tokens is case sensitive
         Arc::new(StringArray::from_iter_values(
             rows.iter().map(|r| r.text.to_lowercase()),
+        )),
+        Arc::new(StringArray::from_iter(
+            rows.iter().map(|r| r.level.as_deref()),
         )),
         Arc::new(StringArray::from_iter_values(
             rows.iter().map(|r| &r.source),
@@ -300,6 +342,7 @@ mod tests {
             id: i.to_string(),
             timestamp: i as i64,
             text: text.to_string(),
+            level: (i % 2 == 0).then(|| "error".to_string()),
             source: format!("{{\"i\":{i}}}"),
         }
     }
@@ -343,6 +386,20 @@ mod tests {
         store.append(&[row(2, "second")]).await.unwrap();
         assert_eq!(store.count().await.unwrap(), 2);
         assert_eq!(store.count_matches("first").await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_histogram_counts_by_time_and_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LanceStore::open(dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let rows: Vec<Row> = (0..30).map(|i| row(i, "x")).collect();
+        store.append(&rows).await.unwrap();
+        let histogram = store.histogram(5..25, 10).await.unwrap();
+        let counts = |none, error| BTreeMap::from([(String::new(), none), ("error".into(), error)]);
+        let expected = [(0, counts(3, 2)), (10, counts(5, 5)), (20, counts(2, 3))];
+        assert_eq!(histogram, BTreeMap::from(expected));
     }
 
     #[tokio::test]

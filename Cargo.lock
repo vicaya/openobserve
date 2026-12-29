@@ -8154,6 +8154,7 @@ dependencies = [
 name = "lance_store"
 version = "0.1.0"
 dependencies = [
+ "arrow 60.2.0",
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",
  "datafusion-expr 55.3.0",
@@ -8162,6 +8163,7 @@ dependencies = [
  "lance-datafusion",
  "lance-index",
  "lance-io",
+ "parquet",
  "serde_json",
  "tantivy",
  "tempfile",

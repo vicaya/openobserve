@@ -16,7 +16,7 @@
 //! Prototype: sends the one stream that `ZO_LANCE_STREAM` names to a Lance table.
 
 use config::{
-    SQL_FULL_TEXT_SEARCH_FIELDS, TIMESTAMP_COL_NAME, get_config,
+    HISTOGRAM_BREAKDOWN_FIELDS, SQL_FULL_TEXT_SEARCH_FIELDS, TIMESTAMP_COL_NAME, get_config,
     meta::self_reporting::usage::RequestStats,
 };
 use infra::errors::{Error, Result};
@@ -65,6 +65,9 @@ fn to_row(record: &Value) -> Row {
         .iter()
         .filter_map(|field| record.get(field)?.as_str())
         .collect();
+    let level = HISTOGRAM_BREAKDOWN_FIELDS
+        .iter()
+        .find_map(|field| record.get(field)?.as_str());
     let id = record.get(ID_FIELD).and_then(Value::as_str);
     Row {
         id: id.map_or_else(config::ider::uuid, str::to_string),
@@ -73,6 +76,7 @@ fn to_row(record: &Value) -> Row {
             .and_then(Value::as_i64)
             .unwrap_or_default(),
         text: text.join("\n"),
+        level: level.map(str::to_string),
         source: record.to_string(),
     }
 }
@@ -85,8 +89,10 @@ mod tests {
 
     #[test]
     fn test_to_row_searches_only_the_full_text_fields() {
-        let row = to_row(&json!({"_timestamp": 7, "message": "disk full", "host": "a"}));
+        let row =
+            to_row(&json!({"_timestamp": 7, "message": "disk full", "host": "a", "level": "warn"}));
         assert_eq!((row.timestamp, row.text.as_str()), (7, "disk full"));
+        assert_eq!(row.level.as_deref(), Some("warn"));
         assert!(!row.id.is_empty());
         assert!(row.source.contains("\"host\":\"a\""));
     }

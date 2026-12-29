@@ -64,6 +64,7 @@ fn rows(from: usize, to: usize) -> Vec<Row> {
             id: format!("{i:016}"),
             timestamp: i as i64,
             text: line(i),
+            level: Some(["info", "warn", "error"][i % 3].to_string()),
             source: format!("{{\"_timestamp\":{i},\"message\":\"{}\"}}", line(i)),
         })
         .collect()
