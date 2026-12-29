@@ -454,7 +454,9 @@ async fn create_table(uri: &str) -> Result<Dataset> {
 }
 
 async fn open_writer(dataset: &Dataset) -> Result<Arc<ShardWriter>> {
-    let config = ShardWriterConfig::new(SHARD).with_durable_write(true);
+    let config = ShardWriterConfig::new(SHARD)
+        .with_durable_write(true)
+        .with_delete_flushed_wal(true);
     Ok(Arc::new(dataset.mem_wal_writer(SHARD, config).await?))
 }
 
@@ -676,6 +678,42 @@ mod tests {
             let repeated = store.ids.lock().unwrap().repeated.len();
             assert_eq!(repeated, 3);
         }
+    }
+
+    #[tokio::test]
+    async fn test_saved_log_files_are_deleted_without_losing_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = dir.path().to_str().unwrap();
+        let log_files = || {
+            let mut dirs = vec![dir.path().to_path_buf()];
+            let mut files = 0;
+            while let Some(dir) = dirs.pop() {
+                for entry in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+                    match entry.is_dir() {
+                        true => dirs.push(entry),
+                        false => files += usize::from(dir.ends_with("wal")),
+                    }
+                }
+            }
+            files
+        };
+        let store = LanceStore::open(uri).await.unwrap();
+        for i in 0..5 {
+            store.append(&[row(i, "same")]).await.unwrap();
+        }
+        assert_eq!(log_files(), 5);
+        let writer = store.writer().await.unwrap();
+        writer.force_freeze_active().await.unwrap();
+        writer.wait_for_flush_drain().await.unwrap();
+        store.append(&[row(5, "same")]).await.unwrap();
+        // Aborting waits for the cleanup, and leaves row 5 only in the log
+        writer.abort().await.unwrap();
+        assert_eq!(log_files(), 2);
+        drop((writer, store));
+
+        let store = LanceStore::open(uri).await.unwrap();
+        assert_eq!(store.count().await.unwrap(), 6);
+        assert_eq!(store.count_matches("same").await.unwrap(), 6);
     }
 
     /// Files overlap in time, and the newest one has late rows, as edge clusters send them.
