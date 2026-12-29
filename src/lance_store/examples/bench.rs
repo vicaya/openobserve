@@ -13,12 +13,14 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-//! Compares a search in Lance MemWAL with the same search in tantivy, and measures what many
-//! small tables cost. Run it in release mode: bench ROWS TABLES
+//! Compares text searches in Lance MemWAL, an ordinary Lance table and tantivy, and measures what
+//! many small tables cost. Run it in release mode, with the page cache dropped before a query to
+//! time a cold start:
+//! bench tables DIR COUNT | bench build DIR ROWS | bench memwal|table|tantivy|fresh DIR ROWS
 
 use std::{path::Path, sync::Arc, time::Instant};
 
-use arrow_array::{RecordBatch, RecordBatchIterator, StringArray};
+use arrow_array::{RecordBatch, RecordBatchIterator, StringArray, cast::AsArray};
 use arrow_schema::{DataType, Field, Schema};
 use lance::{Dataset, index::DatasetIndexExt};
 use lance_index::{
@@ -33,17 +35,27 @@ use lance_index::{
 };
 use lance_store::{LanceStore, Row};
 use tantivy::{
-    Index, IndexWriter, Term,
-    collector::Count,
+    DocAddress, DocSet, Index, IndexWriter, Searcher, TERMINATED, TantivyDocument, Term,
+    collector::{Count, TopDocs},
+    directory::MmapDirectory,
     doc,
-    query::{BooleanQuery, Query, TermQuery},
-    schema::{IndexRecordOption, STORED, STRING, Schema as TantivySchema, TEXT},
+    query::{BooleanQuery, EnableScoring, Query, TermQuery},
+    schema::{IndexRecordOption, STORED, Schema as TantivySchema, TEXT, Value},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const BATCH: usize = 1000;
-const SEARCHES: [&str; 4] = ["error", "timeout", "error timeout", "req4242"];
+const LIMIT: usize = 100;
+const FRESH_ROUNDS: usize = 100;
+const SEARCHES: [&str; 6] = [
+    "info",
+    "error",
+    "timeout",
+    "error timeout",
+    "req4242",
+    "nosuchword",
+];
 
 fn line(i: usize) -> String {
     let h = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20;
@@ -88,13 +100,51 @@ fn status(key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// The median of 15 runs, in ms.
-fn median(mut ms: Vec<f64>) -> f64 {
-    ms.sort_by(f64::total_cmp);
-    ms[ms.len() / 2]
+/// What a search has to find: how many rows, and the newest of them.
+struct Expected {
+    count: usize,
+    newest: Vec<String>,
 }
 
-async fn lance(dir: &Path, n: usize) -> Result<()> {
+fn expected(words: &str, n: usize) -> Expected {
+    let is_match = |i: &usize| {
+        let line = line(*i);
+        words.split(' ').all(|w| line.split(' ').any(|l| l == w))
+    };
+    let matches: Vec<usize> = (0..n).rev().filter(is_match).collect();
+    let newest = matches.iter().take(LIMIT);
+    Expected {
+        count: matches.len(),
+        newest: newest.map(|&i| rows(i, i + 1).remove(0).source).collect(),
+    }
+}
+
+/// Runs a search for about 2 seconds, 100 times at most, and prints the first run on its own.
+async fn time<T>(
+    engine: &str,
+    what: &str,
+    words: &str,
+    run: impl AsyncFn() -> Result<T>,
+) -> Result<T> {
+    let start = Instant::now();
+    let mut found = run().await?;
+    let first = start.elapsed().as_secs_f64() * 1e3;
+    let mut ms = vec![];
+    while ms.len() < 10 || (ms.len() < 100 && start.elapsed().as_secs() < 2) {
+        let start = Instant::now();
+        found = run().await?;
+        ms.push(start.elapsed().as_secs_f64() * 1e3);
+    }
+    ms.sort_by(f64::total_cmp);
+    println!(
+        "{engine:8} {what:10} {words:14} first {first:8.2} median {:8.2} p95 {:8.2} ms",
+        ms[ms.len() / 2],
+        ms[ms.len() * 95 / 100]
+    );
+    Ok(found)
+}
+
+async fn build_mem_wal(dir: &Path, n: usize) -> Result<()> {
     let store = LanceStore::open(dir.to_str().ok_or("path")?).await?;
     let start = Instant::now();
     for from in (0..n).step_by(BATCH * 16) {
@@ -107,129 +157,265 @@ async fn lance(dir: &Path, n: usize) -> Result<()> {
             result?;
         }
     }
-    let took = start.elapsed().as_secs_f64();
-    println!("lance: wrote {n} rows in {took:.1}s, each batch synced");
     println!(
-        "lance: {} MB on disk, {} MB of rows and indexes in memory",
-        dir_bytes(dir) >> 20,
-        store.memory_bytes().await? >> 20
+        "memwal: wrote {n} rows in {:.1}s, each batch synced, {} MB on disk",
+        start.elapsed().as_secs_f64(),
+        dir_bytes(dir) >> 20
     );
-    for words in SEARCHES {
-        let (mut count, mut ranked, mut top, mut found) = (vec![], vec![], vec![], 0);
-        for _ in 0..15 {
-            let t = Instant::now();
-            found = store.count_matches(words).await?;
-            count.push(t.elapsed().as_secs_f64() * 1e3);
-            let t = Instant::now();
-            assert_eq!(store.count_ranked(words).await?, found);
-            ranked.push(t.elapsed().as_secs_f64() * 1e3);
-            let t = Instant::now();
-            store.search(words, Some(100)).await?;
-            top.push(t.elapsed().as_secs_f64() * 1e3);
-        }
-        println!(
-            "lance: {words:14} {found:8} found, count by filter {:7.2} ms, by search {:7.2} ms, best 100 {:7.2} ms",
-            median(count),
-            median(ranked),
-            median(top)
-        );
-    }
     Ok(())
 }
 
-/// The same rows in an ordinary Lance table, which is what moving them out of MemWAL gives.
-async fn main_table(dir: &Path, n: usize) -> Result<()> {
+/// Newest first, as OpenObserve sorts its files, so that a scan can stop at the limit.
+async fn build_table(dir: &Path, n: usize) -> Result<()> {
     let schema = Arc::new(Schema::new(vec![
         Field::new("_all", DataType::Utf8, false),
         Field::new("_source", DataType::Utf8, false),
     ]));
-    let batches = (0..n).step_by(BATCH * 16).map(|from| {
+    let start = Instant::now();
+    let batches = (0..n).step_by(BATCH * 16).rev().map(|from| {
         let rows = rows(from, (from + BATCH * 16).min(n));
-        let text = StringArray::from_iter_values(rows.iter().map(|r| &r.text));
-        let source = StringArray::from_iter_values(rows.iter().map(|r| &r.source));
+        let text = StringArray::from_iter_values(rows.iter().rev().map(|r| &r.text));
+        let source = StringArray::from_iter_values(rows.iter().rev().map(|r| &r.source));
         RecordBatch::try_new(schema.clone(), vec![Arc::new(text), Arc::new(source)])
     });
     let batches: Vec<_> = batches.collect();
-    let uri = dir.to_str().ok_or("path")?;
     let reader = RecordBatchIterator::new(batches, schema);
-    let mut table = Dataset::write(reader, uri, None).await?;
+    let mut table = Dataset::write(reader, dir.to_str().ok_or("path")?, None).await?;
     let params = InvertedIndexParams::default()
         .stem(false)
         .remove_stop_words(false)
         .ascii_folding(false)
+        .lower_case(false)
         .max_token_length(None);
     table
         .create_index(&["_all"], IndexType::Inverted, None, &params, true)
         .await?;
-    println!("main table: {} MB on disk", dir_bytes(dir) >> 20);
-    for words in SEARCHES {
-        let filter = format!("contains_tokens(_all, '{words}')");
-        let (mut by_filter, mut by_search, mut found) = (vec![], vec![], 0);
-        for _ in 0..15 {
-            let t = Instant::now();
-            found = table.count_rows(Some(filter.clone())).await?;
-            by_filter.push(t.elapsed().as_secs_f64() * 1e3);
-            let query = MatchQuery::new(words.to_string())
-                .with_column(Some("_all".to_string()))
-                .with_operator(Operator::And);
-            let mut scan = table.scan();
-            scan.full_text_search(FullTextSearchQuery::new_query(FtsQuery::Match(query)))?;
-            scan.project::<String>(&[])?.with_row_id();
-            let t = Instant::now();
-            assert_eq!(scan.try_into_batch().await?.num_rows(), found);
-            by_search.push(t.elapsed().as_secs_f64() * 1e3);
-        }
-        println!(
-            "main table: {words:14} {found:8} found, count by filter {:7.2} ms, by search {:7.2} ms",
-            median(by_filter),
-            median(by_search)
-        );
-    }
-    let mut scan = table.scan();
-    scan.filter("contains_tokens(_all, 'error')")?
-        .project::<String>(&[])?
-        .with_row_id();
-    println!("{}", scan.explain_plan(true).await?);
+    println!(
+        "table: written and indexed in {:.1}s, {} MB on disk",
+        start.elapsed().as_secs_f64(),
+        dir_bytes(dir) >> 20
+    );
     Ok(())
 }
 
-fn tantivy(dir: &Path, n: usize) -> Result<()> {
+/// One segment, newest first, as OpenObserve writes an index file.
+fn build_tantivy(dir: &Path, n: usize) -> Result<()> {
     let mut schema = TantivySchema::builder();
     let text = schema.add_text_field("_all", TEXT);
     let source = schema.add_text_field("_source", STORED);
-    let id = schema.add_text_field("_id", STRING);
     std::fs::create_dir_all(dir)?;
-    let index = Index::create_in_dir(dir, schema.build())?;
     let start = Instant::now();
-    let mut writer: IndexWriter = index.writer(200 << 20)?;
-    for row in rows(0, n) {
-        writer.add_document(doc!(text => row.text, source => row.source, id => row.id))?;
+    let index = Index::builder().schema(schema.build());
+    let mut writer = index.single_segment_index_writer(MmapDirectory::open(dir)?, 1 << 30)?;
+    for i in (0..n).rev() {
+        let row = rows(i, i + 1).remove(0);
+        writer.add_document(doc!(text => row.text, source => row.source))?;
     }
-    writer.commit()?;
-    writer.wait_merging_threads()?;
-    let took = start.elapsed().as_secs_f64();
+    writer.finalize()?;
     println!(
-        "tantivy: indexed in {took:.1}s, {} MB on disk",
+        "tantivy: indexed in {:.1}s, {} MB on disk",
+        start.elapsed().as_secs_f64(),
         dir_bytes(dir) >> 20
     );
-    let searcher = index.reader()?.searcher();
+    Ok(())
+}
+
+async fn query_mem_wal(dir: &Path, n: usize) -> Result<()> {
+    let start = Instant::now();
+    let store = LanceStore::open(dir.to_str().ok_or("path")?).await?;
+    println!(
+        "memwal   opened in {:.0} ms",
+        start.elapsed().as_secs_f64() * 1e3
+    );
     for words in SEARCHES {
-        let terms = words.split(' ').map(|w| {
-            let term = Term::from_field_text(text, w);
-            Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as Box<dyn Query>
+        let expected = expected(words, n);
+        let count = time("memwal", "count", words, async || {
+            Ok(store.count_matches(words).await?)
         });
-        let query = BooleanQuery::intersection(terms.collect());
-        let (mut count, mut found) = (vec![], 0);
-        for _ in 0..15 {
-            let t = Instant::now();
-            found = searcher.search(&query, &Count)?;
-            count.push(t.elapsed().as_secs_f64() * 1e3);
-        }
-        println!(
-            "tantivy: {words:14} {found:8} found, count {:7.2} ms",
-            median(count)
-        );
+        assert_eq!(count.await? as usize, expected.count);
+        let newest = time("memwal", "newest 100", words, async || {
+            Ok(store.newest_matches(words, LIMIT as i64).await?)
+        });
+        assert_eq!(newest.await?, expected.newest);
+        let best = time("memwal", "best 100", words, async || {
+            Ok(store.search(words, Some(LIMIT as i64)).await?)
+        });
+        assert_eq!(best.await?.len(), expected.newest.len());
     }
+    Ok(())
+}
+
+fn sources(batch: &RecordBatch) -> Vec<String> {
+    let column = batch["_source"].as_string::<i32>();
+    column.iter().flatten().map(str::to_string).collect()
+}
+
+async fn query_table(dir: &Path, n: usize) -> Result<()> {
+    let start = Instant::now();
+    let table = Dataset::open(dir.to_str().ok_or("path")?).await?;
+    println!(
+        "table    opened in {:.0} ms",
+        start.elapsed().as_secs_f64() * 1e3
+    );
+    for words in SEARCHES {
+        let expected = expected(words, n);
+        let filter = format!("contains_tokens(_all, '{words}')");
+        let count = time("table", "count", words, async || {
+            Ok(table.count_rows(Some(filter.clone())).await?)
+        });
+        assert_eq!(count.await?, expected.count);
+        let newest = time("table", "newest 100", words, async || {
+            let mut scan = table.scan();
+            scan.filter(&filter)?.project(&["_source"])?;
+            scan.limit(Some(LIMIT as i64), None)?;
+            Ok(sources(&scan.try_into_batch().await?))
+        });
+        assert_eq!(newest.await?, expected.newest);
+        let best = time("table", "best 100", words, async || {
+            let query = MatchQuery::new(words.to_string())
+                .with_column(Some("_all".to_string()))
+                .with_operator(Operator::And);
+            let query = FullTextSearchQuery::new_query(FtsQuery::Match(query));
+            let mut scan = table.scan();
+            scan.full_text_search(query.limit(Some(LIMIT as i64)))?;
+            scan.project(&["_source"])?;
+            Ok(sources(&scan.try_into_batch().await?))
+        });
+        assert_eq!(best.await?.len(), expected.newest.len());
+    }
+    Ok(())
+}
+
+/// Reads the documents in the order of the segment and stops at the limit, as OpenObserve does.
+fn first_matches(searcher: &Searcher, query: &dyn Query) -> Result<Vec<DocAddress>> {
+    let weight = query.weight(EnableScoring::disabled_from_searcher(searcher))?;
+    let mut scorer = weight.scorer(searcher.segment_reader(0), 1.0)?;
+    let mut found = vec![];
+    while scorer.doc() != TERMINATED && found.len() < LIMIT {
+        found.push(DocAddress::new(0, scorer.doc()));
+        scorer.advance();
+    }
+    Ok(found)
+}
+
+async fn query_tantivy(dir: &Path, n: usize) -> Result<()> {
+    let start = Instant::now();
+    let index = Index::open_in_dir(dir)?;
+    let searcher = index.reader()?.searcher();
+    println!(
+        "tantivy  opened in {:.0} ms",
+        start.elapsed().as_secs_f64() * 1e3
+    );
+    let text = index.schema().get_field("_all")?;
+    let source = index.schema().get_field("_source")?;
+    let read = |found: Vec<DocAddress>| -> Result<Vec<String>> {
+        let read = |address| {
+            let doc: TantivyDocument = searcher.doc(address)?;
+            let value = doc.get_first(source).and_then(|v| v.as_str());
+            Ok(value.ok_or("source")?.to_string())
+        };
+        found.into_iter().map(read).collect()
+    };
+    for words in SEARCHES {
+        let expected = expected(words, n);
+        let query = |option| {
+            let terms = words.split(' ').map(|w| {
+                let term = Term::from_field_text(text, w);
+                Box::new(TermQuery::new(term, option)) as Box<dyn Query>
+            });
+            BooleanQuery::intersection(terms.collect())
+        };
+        let count = time("tantivy", "count", words, async || {
+            Ok(searcher.search(&query(IndexRecordOption::Basic), &Count)?)
+        });
+        assert_eq!(count.await?, expected.count);
+        let newest = time("tantivy", "newest 100", words, async || {
+            read(first_matches(&searcher, &query(IndexRecordOption::Basic))?)
+        });
+        assert_eq!(newest.await?, expected.newest);
+        let best = time("tantivy", "best 100", words, async || {
+            let best = TopDocs::with_limit(LIMIT).order_by_score();
+            let best = searcher.search(&query(IndexRecordOption::WithFreqs), &best)?;
+            read(best.into_iter().map(|(_, address)| address).collect())
+        });
+        assert_eq!(best.await?.len(), expected.newest.len());
+    }
+    Ok(())
+}
+
+fn report(what: &str, mut ms: Vec<f64>) {
+    let first = ms[0];
+    ms.sort_by(f64::total_cmp);
+    println!(
+        "{what:44} first {first:8.2} median {:8.2} p95 {:8.2} max {:8.2} ms",
+        ms[ms.len() / 2],
+        ms[ms.len() * 95 / 100],
+        ms[ms.len() - 1]
+    );
+}
+
+/// How soon a row can be found: writes `size` new rows to the filled stores, then searches for the
+/// last of them at once.
+async fn fresh(dir: &Path, n: usize, size: usize) -> Result<()> {
+    let store = LanceStore::open(dir.join("memwal").to_str().ok_or("path")?).await?;
+    let index = Index::open_in_dir(dir.join("tantivy"))?;
+    let (text, source) = (
+        index.schema().get_field("_all")?,
+        index.schema().get_field("_source")?,
+    );
+    let mut writer: IndexWriter = index.writer_with_num_threads(1, 50 << 20)?;
+    let reader = index.reader()?;
+    let mut ms = [const { vec![] }; 4];
+    let from = n + size * 1_000_000;
+    for round in 0..FRESH_ROUNDS {
+        let end = from + (round + 1) * size;
+        let new = rows(end - size, end);
+        let word = format!("req{}", end - 1);
+
+        let start = Instant::now();
+        store.append(&new).await?;
+        ms[0].push(start.elapsed().as_secs_f64() * 1e3);
+        let found = store.newest_matches(&word, 1).await?;
+        ms[1].push(start.elapsed().as_secs_f64() * 1e3 - ms[0][round]);
+        assert_eq!(found, [new[size - 1].source.clone()]);
+
+        let start = Instant::now();
+        for row in new {
+            writer.add_document(doc!(text => row.text, source => row.source))?;
+        }
+        writer.commit()?;
+        reader.reload()?;
+        ms[2].push(start.elapsed().as_secs_f64() * 1e3);
+        let query = TermQuery::new(Term::from_field_text(text, &word), IndexRecordOption::Basic);
+        let found = reader.searcher().search(&query, &Count)?;
+        ms[3].push(start.elapsed().as_secs_f64() * 1e3 - ms[2][round]);
+        assert_eq!(found, 1);
+    }
+    let steps = [
+        "memwal: write and sync",
+        "memwal: then find the last row",
+        "tantivy: index, commit and reload",
+        "tantivy: then find the last row",
+    ];
+    for (step, ms) in steps.iter().zip(ms) {
+        report(&format!("{size} rows, {step}"), ms);
+    }
+    Ok(())
+}
+
+/// What OpenObserve does with logs that are not in an index file yet, without the rest of its
+/// query.
+fn scan(size: usize) -> Result<()> {
+    let text = arrow::array::StringArray::from_iter_values((0..size).map(line));
+    let word = arrow::array::StringArray::new_scalar(format!("req{}", size - 1));
+    let mut ms = vec![];
+    for _ in 0..FRESH_ROUNDS {
+        let start = Instant::now();
+        let found = arrow::compute::contains(&text, &word)?.true_count();
+        ms.push(start.elapsed().as_secs_f64() * 1e3);
+        assert!(found > 0);
+    }
+    report(&format!("scan of {size} rows in memory"), ms);
     Ok(())
 }
 
@@ -254,12 +440,27 @@ async fn many_tables(dir: &Path, tables: usize) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    let n = args.next().map_or(Ok(1_000_000), |a| a.parse())?;
-    let tables = args.next().map_or(Ok(200), |a| a.parse())?;
-    let dir = tempfile::tempdir()?;
-    many_tables(&dir.path().join("many"), tables).await?;
-    lance(&dir.path().join("lance"), n).await?;
-    main_table(&dir.path().join("main"), n).await?;
-    tantivy(&dir.path().join("tantivy"), n)
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [what, dir, n] = args.as_slice() else {
+        return Err("bench WHAT DIR NUMBER".into());
+    };
+    let (dir, n) = (Path::new(dir), n.parse()?);
+    match what.as_str() {
+        "tables" => many_tables(dir, n).await,
+        "build" => {
+            build_mem_wal(&dir.join("memwal"), n).await?;
+            build_table(&dir.join("table"), n).await?;
+            build_tantivy(&dir.join("tantivy"), n)
+        }
+        "memwal" => query_mem_wal(&dir.join(what), n).await,
+        "table" => query_table(&dir.join(what), n).await,
+        "tantivy" => query_tantivy(&dir.join(what), n).await,
+        "fresh" => {
+            fresh(dir, n, 1).await?;
+            fresh(dir, n, BATCH).await?;
+            scan(100_000)?;
+            scan(n)
+        }
+        _ => Err("unknown benchmark".into()),
+    }
 }

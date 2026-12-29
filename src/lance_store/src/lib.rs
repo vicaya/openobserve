@@ -32,6 +32,7 @@ use lance::{
     dataset::{
         builder::DatasetBuilder,
         mem_wal::{DatasetMemWalExt, LsmScanner, ShardSnapshot, ShardWriter, ShardWriterConfig},
+        scanner::ColumnOrdering,
     },
     deps::datafusion::common::ScalarValue,
     index::DatasetIndexExt,
@@ -177,6 +178,21 @@ impl LanceStore {
             .with_memtable_filter_indexes(true)
             .filter_expr(filter);
         scanner.count_rows().await
+    }
+
+    /// The JSON of the newest records that have every word of `text`, what the logs page lists.
+    pub async fn newest_matches(&self, text: &str, limit: i64) -> Result<Vec<String>> {
+        let filter = CONTAINS_TOKENS_UDF.call(vec![col(TEXT), lit(text.to_lowercase())]);
+        let newest_first = ColumnOrdering::desc_nulls_last(TIMESTAMP.to_string());
+        let scanner = self
+            .scanner()
+            .await?
+            .with_memtable_filter_indexes(true)
+            .filter_expr(filter)
+            .project(&[SOURCE, TIMESTAMP])?
+            .order_by(Some(vec![newest_first]))?
+            .limit(Some(limit), None)?;
+        strings(&scanner.try_into_batch().await?)
     }
 
     /// [Self::count_matches] through a ranked search, to compare the two.
@@ -423,6 +439,9 @@ mod tests {
             ["{\"i\":1}"]
         );
         assert_eq!(store.count_matches("dis").await.unwrap(), 0);
+        for (limit, newest) in [(1, vec!["{\"i\":2}"]), (9, vec!["{\"i\":2}", "{\"i\":1}"])] {
+            assert_eq!(store.newest_matches("disk", limit).await.unwrap(), newest);
+        }
 
         let long = "a".repeat(100);
         store.append(&[row(4, &long)]).await.unwrap();
