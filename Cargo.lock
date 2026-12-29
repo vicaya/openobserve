@@ -238,7 +238,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -249,7 +249,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -1936,6 +1936,29 @@ dependencies = [
 
 [[package]]
 name = "bindgen"
+version = "0.69.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "271383c67ccabffb7381723dea0672a673f292304fcb45c01cc648c7a8d58088"
+dependencies = [
+ "bitflags 2.13.1",
+ "cexpr",
+ "clang-sys",
+ "itertools 0.10.5",
+ "lazy_static",
+ "lazycell",
+ "log",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash 1.1.0",
+ "shlex 1.3.0",
+ "syn 2.0.119",
+ "which 4.4.2",
+]
+
+[[package]]
+name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
@@ -2870,7 +2893,7 @@ dependencies = [
  "log",
  "metrics_index",
  "o2_enterprise",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parking_lot 0.12.5",
  "parquet",
  "rand 0.10.4",
@@ -3464,7 +3487,7 @@ version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4121f4f539659ad975da5bc6702b7d7d6de59ff1bbaec328dfe7dd5058052ef2"
 dependencies = [
- "bindgen",
+ "bindgen 0.72.1",
  "cc",
  "libc",
  "pin-project-lite",
@@ -3683,7 +3706,7 @@ dependencies = [
  "itertools 0.15.0",
  "liblzma",
  "log",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parking_lot 0.13.0",
  "parquet",
  "sqlparser 0.63.0",
@@ -3739,7 +3762,7 @@ dependencies = [
  "futures",
  "itertools 0.15.0",
  "log",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parking_lot 0.13.0",
  "tokio",
 ]
@@ -3788,7 +3811,7 @@ dependencies = [
  "futures",
  "itertools 0.15.0",
  "log",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "percent-encoding",
 ]
 
@@ -3835,7 +3858,7 @@ dependencies = [
  "libc",
  "log",
  "num-traits",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parquet",
  "recursive",
  "sqlparser 0.63.0",
@@ -3924,7 +3947,7 @@ dependencies = [
  "itertools 0.15.0",
  "liblzma",
  "log",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parking_lot 0.13.0",
  "pin-project-lite",
  "rand 0.9.5",
@@ -3979,7 +4002,7 @@ dependencies = [
  "datafusion-session 56.0.0",
  "futures",
  "itertools 0.15.0",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "tokio",
 ]
 
@@ -4025,7 +4048,7 @@ dependencies = [
  "datafusion-proto-models",
  "datafusion-session 56.0.0",
  "futures",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "regex",
  "tokio",
 ]
@@ -4072,7 +4095,7 @@ dependencies = [
  "datafusion-proto-models",
  "datafusion-session 56.0.0",
  "futures",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "tokio",
  "tokio-stream",
 ]
@@ -4104,7 +4127,7 @@ dependencies = [
  "futures",
  "itertools 0.15.0",
  "log",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parking_lot 0.13.0",
  "parquet",
  "tokio",
@@ -4164,7 +4187,7 @@ dependencies = [
  "datafusion-physical-expr-common 56.0.0",
  "futures",
  "log",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parking_lot 0.13.0",
  "pin-project-lite",
  "rand 0.9.5",
@@ -4843,7 +4866,7 @@ dependencies = [
  "datafusion-physical-plan 56.0.0",
  "datafusion-proto-common",
  "datafusion-proto-models",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "prost 0.14.4",
 ]
 
@@ -5260,7 +5283,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5613,7 +5636,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5989,8 +6012,8 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "fsst"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow-array 59.3.3",
  "rand 0.9.5",
@@ -6997,7 +7020,7 @@ dependencies = [
  "itertools 0.14.0",
  "jsonwebtoken",
  "log",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "openobserve-tls",
  "opentelemetry",
  "parking_lot 0.12.5",
@@ -7120,6 +7143,7 @@ version = "0.7.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42a8b27af47f173c8ccb750868620435d2afc8190ca314356f9dc29470274123"
 dependencies = [
+ "bindgen 0.69.5",
  "bitflags 2.13.1",
  "cfg-if",
  "libc",
@@ -7154,7 +7178,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7547,8 +7571,8 @@ dependencies = [
 
 [[package]]
 name = "lance"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arc-swap",
  "arrow 59.3.3",
@@ -7561,6 +7585,7 @@ dependencies = [
  "arrow-row 59.3.3",
  "arrow-schema 59.3.3",
  "arrow-select 59.3.3",
+ "async-channel",
  "async-recursion",
  "async-trait",
  "async_cell",
@@ -7586,6 +7611,7 @@ dependencies = [
  "lance-bitpacking",
  "lance-core",
  "lance-datafusion",
+ "lance-derive",
  "lance-encoding",
  "lance-file",
  "lance-index",
@@ -7599,7 +7625,6 @@ dependencies = [
  "log",
  "moka",
  "num-traits",
- "object_store 0.14.2",
  "permutation",
  "pin-project",
  "prost 0.14.4",
@@ -7611,7 +7636,9 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "snafu 0.9.2",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tokio-util",
@@ -7622,8 +7649,8 @@ dependencies = [
 
 [[package]]
 name = "lance-arrow"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -7642,23 +7669,24 @@ dependencies = [
  "lance-jsonb",
  "num-traits",
  "rand 0.9.5",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "lance-bitpacking"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrayref",
  "crunchy",
- "paste",
  "seq-macro",
 ]
 
 [[package]]
 name = "lance-core"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -7677,7 +7705,7 @@ dependencies = [
  "log",
  "moka",
  "num_cpus",
- "object_store 0.14.2",
+ "percent-encoding",
  "pin-project",
  "prost 0.14.4",
  "quick_cache",
@@ -7686,18 +7714,21 @@ dependencies = [
  "serde_json",
  "snafu 0.9.2",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
  "twox-hash",
  "url",
+ "uuid",
 ]
 
 [[package]]
 name = "lance-datafusion"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
+ "arc-swap",
  "arrow 59.3.3",
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -7716,6 +7747,7 @@ dependencies = [
  "lance-arrow",
  "lance-core",
  "lance-datafusion-exec",
+ "lance-derive",
  "lance-jsonb",
  "log",
  "pin-project",
@@ -7726,12 +7758,14 @@ dependencies = [
 
 [[package]]
 name = "lance-datafusion-exec"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow 59.3.3",
  "arrow-array 59.3.3",
+ "arrow-ord 59.3.3",
  "arrow-schema 59.3.3",
+ "arrow-select 59.3.3",
  "async-trait",
  "datafusion-common 55.3.0",
  "datafusion-execution 55.3.0",
@@ -7743,6 +7777,7 @@ dependencies = [
  "half",
  "lance-arrow",
  "lance-core",
+ "lance-derive",
  "lance-io",
  "lance-jsonb",
  "log",
@@ -7753,8 +7788,8 @@ dependencies = [
 
 [[package]]
 name = "lance-derive"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7763,8 +7798,8 @@ dependencies = [
 
 [[package]]
 name = "lance-encoding"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow-arith 59.3.3",
  "arrow-array 59.3.3",
@@ -7798,8 +7833,8 @@ dependencies = [
 
 [[package]]
 name = "lance-file"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow-arith 59.3.3",
  "arrow-array 59.3.3",
@@ -7815,22 +7850,23 @@ dependencies = [
  "futures",
  "lance-arrow",
  "lance-core",
+ "lance-derive",
  "lance-encoding",
  "lance-io",
  "log",
  "num-traits",
- "object_store 0.14.2",
  "prost 0.14.4",
  "prost-types 0.14.4",
  "serde",
+ "snafu 0.9.2",
  "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "lance-index"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arc-swap",
  "arrow 59.3.3",
@@ -7838,6 +7874,7 @@ dependencies = [
  "arrow-array 59.3.3",
  "arrow-ipc 59.3.3",
  "arrow-ord 59.3.3",
+ "arrow-row 59.3.3",
  "arrow-schema 59.3.3",
  "arrow-select 59.3.3",
  "async-channel",
@@ -7866,9 +7903,11 @@ dependencies = [
  "lance-core",
  "lance-datafusion",
  "lance-datafusion-exec",
+ "lance-derive",
  "lance-encoding",
  "lance-file",
  "lance-index-core",
+ "lance-index-utils",
  "lance-io",
  "lance-jsonb",
  "lance-linalg",
@@ -7880,7 +7919,6 @@ dependencies = [
  "nalgebra",
  "ndarray",
  "num-traits",
- "object_store 0.14.2",
  "prost 0.14.4",
  "prost-types 0.14.4",
  "rand 0.9.5",
@@ -7901,8 +7939,8 @@ dependencies = [
 
 [[package]]
 name = "lance-index-core"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",
@@ -7914,6 +7952,7 @@ dependencies = [
  "datafusion-expr 55.3.0",
  "futures",
  "lance-core",
+ "lance-derive",
  "lance-io",
  "lance-select",
  "prost-types 0.14.4",
@@ -7921,12 +7960,22 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "lance-index-utils"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+dependencies = [
+ "lance-index-core",
+ "lance-select",
 ]
 
 [[package]]
 name = "lance-io"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow 59.3.3",
  "arrow-array 59.3.3",
@@ -7939,18 +7988,23 @@ dependencies = [
  "http 1.5.0",
  "io-uring",
  "lance-core",
+ "lance-derive",
  "lance-namespace",
+ "libc",
  "log",
  "moka",
  "nix 0.31.3",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "path_abs",
  "pin-project",
  "prost 0.14.4",
  "rand 0.9.5",
  "serde",
+ "sha2 0.10.9",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
  "url",
  "uuid",
@@ -7959,8 +8013,8 @@ dependencies = [
 
 [[package]]
 name = "lance-jsonb"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "byteorder",
  "ethnum",
@@ -7977,11 +8031,12 @@ dependencies = [
 
 [[package]]
 name = "lance-linalg"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "argminmax",
  "arrow-array 59.3.3",
+ "arrow-buffer 59.3.3",
  "arrow-schema 59.3.3",
  "cc",
  "half",
@@ -7993,13 +8048,14 @@ dependencies = [
 
 [[package]]
 name = "lance-namespace"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
  "bytes",
  "lance-core",
+ "lance-derive",
  "lance-namespace-reqwest-client",
  "serde",
  "serde_json",
@@ -8022,8 +8078,8 @@ dependencies = [
 
 [[package]]
 name = "lance-select"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -8037,8 +8093,8 @@ dependencies = [
 
 [[package]]
 name = "lance-table"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow 59.3.3",
  "arrow-array 59.3.3",
@@ -8051,14 +8107,15 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
+ "hex",
  "lance-arrow",
  "lance-core",
+ "lance-derive",
  "lance-file",
  "lance-io",
  "lance-select",
  "log",
  "num-traits",
- "object_store 0.14.2",
  "prost 0.14.4",
  "prost-types 0.14.4",
  "rand 0.9.5",
@@ -8077,8 +8134,8 @@ dependencies = [
 
 [[package]]
 name = "lance-table-runtime"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -8098,6 +8155,7 @@ dependencies = [
  "itertools 0.14.0",
  "lance-arrow",
  "lance-core",
+ "lance-derive",
  "lance-encoding",
  "lance-file",
  "lance-io",
@@ -8105,7 +8163,6 @@ dependencies = [
  "lance-select",
  "lance-table",
  "log",
- "object_store 0.14.2",
  "prost 0.14.4",
  "prost-types 0.14.4",
  "rand 0.9.5",
@@ -8113,6 +8170,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "snafu 0.9.2",
  "tokio",
  "tracing",
@@ -8122,10 +8180,11 @@ dependencies = [
 
 [[package]]
 name = "lance-tokenizer"
-version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+version = "17.0.0-beta.7"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
 dependencies = [
  "frostem",
+ "icu_properties",
  "icu_segmenter",
  "serde",
  "stop-words",
@@ -8172,6 +8231,12 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 dependencies = [
  "spin 0.9.9",
 ]
+
+[[package]]
+name = "lazycell"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "830d08ce1d1d941e6b30645f1a0eb5643013d835ce3779a5fc208261dbe10f55"
 
 [[package]]
 name = "lettre"
@@ -8718,7 +8783,7 @@ dependencies = [
  "hashlink 0.11.1",
  "infra",
  "log",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parquet",
  "promql-parser",
  "regex",
@@ -8986,6 +9051,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.1",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nkeys"
 version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9043,7 +9120,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9485,9 +9562,9 @@ dependencies = [
 
 [[package]]
 name = "object_store"
-version = "0.14.2"
+version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1796bc93603f78c5760a69f2d58badc9618d22adade0a95385bb2adbae4eb94"
+checksum = "051c2a7c924939feca727590c50b06d1dbe6cd3842f017c5229980cfabbf9c89"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -9502,14 +9579,13 @@ dependencies = [
  "http 1.5.0",
  "http-body-util",
  "httparse",
- "humantime",
  "hyper",
  "itertools 0.15.0",
  "md-5 0.11.0",
- "nix 0.31.3",
- "parking_lot 0.12.5",
+ "nix 0.32.0",
+ "parking_lot 0.13.0",
  "percent-encoding",
- "quick-xml 0.41.0",
+ "quick-xml 0.42.0",
  "rand 0.10.4",
  "reqwest 0.13.4",
  "rustls-pki-types",
@@ -9523,7 +9599,7 @@ dependencies = [
  "walkdir",
  "wasm-bindgen-futures",
  "web-time",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -9687,7 +9763,7 @@ dependencies = [
  "mimalloc",
  "mime",
  "multer",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "openobserve-api-common",
  "openobserve-api-grpc",
  "openobserve-api-http",
@@ -10342,7 +10418,7 @@ dependencies = [
  "infra",
  "log",
  "o2_enterprise",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "reqwest 0.13.4",
  "serde_json",
  "tokio",
@@ -10717,7 +10793,7 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-integer",
  "num-traits",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "seq-macro",
  "simdutf8",
  "snap",
@@ -11368,7 +11444,7 @@ dependencies = [
  "log",
  "metrics_index",
  "o2_enterprise",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parking_lot 0.12.5",
  "prometheus",
  "promql-parser",
@@ -11826,6 +11902,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
  "serde",
 ]
 
@@ -11906,7 +11991,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -12836,7 +12921,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -12895,7 +12980,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -13255,7 +13340,7 @@ dependencies = [
  "memchr",
  "metrics_index",
  "o2_enterprise",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "openobserve-cipher",
  "opentelemetry",
  "parking_lot 0.12.5",
@@ -13879,7 +13964,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -14222,7 +14307,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -14739,7 +14824,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "infra",
  "log",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parking_lot 0.12.5",
  "parquet",
  "serde",
@@ -14770,10 +14855,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -14793,7 +14878,7 @@ version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8c27177b12a6399ffc08b98f76f7c9a1f4fe9fc967c784c5a071fa8d93cf7e1"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -15450,7 +15535,7 @@ version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8464ec13c3691491391d9fce00f6416c9a48e46972f72d7865688be2080192c9"
 dependencies = [
- "rand 0.10.4",
+ "rand 0.9.5",
 ]
 
 [[package]]
@@ -16077,7 +16162,7 @@ dependencies = [
  "datafusion-pruning 56.0.0",
  "futures",
  "itertools 0.14.0",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -16150,7 +16235,7 @@ dependencies = [
  "arrow-schema 60.2.0",
  "flatbuffers",
  "jiff 1.0.3",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "prost 0.14.4",
  "tokio",
 ]
@@ -16204,7 +16289,7 @@ dependencies = [
  "futures",
  "itertools 0.14.0",
  "moka",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parking_lot 0.12.5",
  "pin-project-lite",
  "prost 0.14.4",
@@ -16298,7 +16383,7 @@ dependencies = [
  "custom-labels",
  "futures",
  "glob",
- "object_store 0.14.2",
+ "object_store 0.14.3",
  "parking_lot 0.12.5",
  "pin-project-lite",
  "smol",
@@ -17013,7 +17098,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -17183,6 +17268,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]

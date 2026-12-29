@@ -11,12 +11,12 @@ arrow-schema = "59.2"
 # the version Lance uses, not the one of OpenObserve
 datafusion-expr = { version = "55", default-features = false }
 futures-util.workspace = true
-# 15.0.0 with counts that read only an index, and pco from git, as vortex needs another 1.x of it
-lance = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts", default-features = false }
-lance-datafusion = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts", default-features = false }
-lance-file = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts", default-features = false }
-lance-index = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts", default-features = false }
-lance-io = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts", default-features = false }
+# 17.0.0-beta.7 with counts that read only an index, and pco from git, as vortex needs another 1.x of it
+lance = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts-v17", default-features = false }
+lance-datafusion = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts-v17", default-features = false }
+lance-file = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts-v17", default-features = false }
+lance-index = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts-v17", default-features = false }
+lance-io = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts-v17", default-features = false }
 serde_json.workspace = true
 tokio.workspace = true
 uuid.workspace = true

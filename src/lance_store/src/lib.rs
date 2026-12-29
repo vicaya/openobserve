@@ -62,7 +62,7 @@ use lance_index::{
         },
     },
 };
-use lance_io::object_store::{ObjectStoreParams, StorageOptionsAccessor};
+use lance_io::storage::{StorageOptionsAccessor, StorageParams};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -388,8 +388,8 @@ impl LanceStore {
 }
 
 /// Without this Lance does not sync local files, even for "durable" writes.
-fn store_params() -> ObjectStoreParams {
-    ObjectStoreParams {
+fn store_params() -> StorageParams {
+    StorageParams {
         storage_options_accessor: Some(Arc::new(StorageOptionsAccessor::with_static_options(
             HashMap::from([("local_fsync".to_string(), "true".to_string())]),
         ))),
@@ -446,7 +446,7 @@ async fn create_table(uri: &str) -> Result<Dataset> {
     );
     let params = lance::dataset::WriteParams {
         store_params: Some(store_params()),
-        // the default of Lance 15, so that an upgrade does not change the files unnoticed
+        // the default of Lance 15 and 17, so that an upgrade does not change the files unnoticed
         data_storage_version: Some(LanceFileVersion::V2_2),
         ..Default::default()
     };
@@ -457,7 +457,10 @@ async fn open_writer(dataset: &Dataset) -> Result<Arc<ShardWriter>> {
     let config = ShardWriterConfig::new(SHARD)
         .with_durable_write(true)
         .with_delete_flushed_wal(true);
-    Ok(Arc::new(dataset.mem_wal_writer(SHARD, config).await?))
+    // the builder that replaces it cannot delete flushed WAL files
+    #[allow(deprecated)]
+    let writer = dataset.mem_wal_writer(SHARD, config).await?;
+    Ok(Arc::new(writer))
 }
 
 fn schema() -> Arc<Schema> {
