@@ -533,6 +533,15 @@ impl Writer {
         metrics::INGEST_WAL_LOCK_TIME
             .with_label_values(&[&self.key.org_id])
             .observe(wal_lock_time);
+        // a flush deletes this WAL file, and nothing persists what is written after it
+        if self.is_channel_closed() {
+            return Err(Error::WalError {
+                source: wal::Error::FileSync {
+                    source: std::io::Error::other("the writer was closed"),
+                    path: wal.path().clone(),
+                },
+            });
+        }
         for entry in batch.bytes_entries {
             if entry.is_empty() {
                 continue;
@@ -653,9 +662,7 @@ impl Writer {
             self.failed_wals.fetch_add(1, Ordering::SeqCst);
         }
         let old_wal = std::mem::replace(&mut *wal, new_wal);
-        drop(wal);
-
-        self.freeze_memtable(old_wal.path().clone()).await;
+        self.freeze_memtable(wal, old_wal.path().clone()).await;
 
         // update created_at
         self.created_at
@@ -664,10 +671,13 @@ impl Writer {
         Ok(())
     }
 
-    async fn freeze_memtable(&self, wal_path: PathBuf) {
+    /// Takes the WAL lock so that no batch gets between the two swaps: it would be in the new WAL
+    /// file but the old memtable.
+    async fn freeze_memtable(&self, wal: RwLockWriteGuard<'_, WalWriter>, wal_path: PathBuf) {
         let path_str = wal_path.display().to_string();
         let start = std::time::Instant::now();
         let mut mem = self.memtable.write().await;
+        drop(wal);
         let mem_lock_time = start.elapsed().as_millis() as f64;
         metrics::INGEST_MEMTABLE_LOCK_TIME
             .with_label_values(&[&self.key.org_id])
@@ -697,9 +707,7 @@ impl Writer {
         let mut wal = self.wal.write().await;
         wal.sync().context(WalSnafu)?;
         let path = wal.path().clone();
-        drop(wal);
-
-        self.freeze_memtable(path).await;
+        self.freeze_memtable(wal, path).await;
         Ok(())
     }
 
@@ -844,6 +852,43 @@ mod tests {
         let new_wal = writer.wal.read().await.path().clone();
         let _ = std::fs::remove_file(old_wal);
         let _ = std::fs::remove_file(new_wal);
+    }
+
+    #[tokio::test]
+    async fn test_rotate_lets_no_batch_between_wal_and_memtable() {
+        let writer = Writer::new(0, WriterKey::new_replay("rotate_lock_org", "logs"));
+        let old_wal = writer.wal.read().await.path().clone();
+        let mem = writer.memtable.read().await;
+        let w = writer.clone();
+        let rotation = tokio::spawn(async move { w.rotate_locked(w.wal.write().await).await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(writer.wal.try_read().is_err());
+        drop(mem);
+        rotation.await.unwrap().unwrap();
+
+        assert!(IMMUTABLES.write().await.swap_remove(&old_wal).is_some());
+        let new_wal = writer.wal.read().await.path().clone();
+        let _ = std::fs::remove_file(old_wal);
+        let _ = std::fs::remove_file(new_wal);
+    }
+
+    #[tokio::test]
+    async fn test_a_flushed_writer_refuses_batches() {
+        let writer = Writer::new(0, WriterKey::new_replay("flushed_org", "logs"));
+        let batch = || crate::ProcessedBatch {
+            entries: vec![Entry::new()],
+            bytes_entries: vec![vec![1]],
+            batch_entries: vec![],
+            entries_wal_size: 1,
+            entries_arrow_size: 1,
+        };
+        writer.consume_processed(batch(), true).await.unwrap();
+        writer.flush().await.unwrap();
+        assert!(writer.consume_processed(batch(), true).await.is_err());
+
+        let wal = writer.wal.read().await.path().clone();
+        assert!(IMMUTABLES.write().await.swap_remove(&wal).is_some());
+        let _ = std::fs::remove_file(wal);
     }
 
     async fn write_ts(writer: &Writer, org_id: &str, stream: &str, ts: Vec<i64>) {
