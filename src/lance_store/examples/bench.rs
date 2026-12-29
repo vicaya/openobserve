@@ -16,15 +16,28 @@
 //! Compares a search in Lance MemWAL with the same search in tantivy, and measures what many
 //! small tables cost. Run it in release mode: bench ROWS TABLES
 
-use std::{path::Path, time::Instant};
+use std::{path::Path, sync::Arc, time::Instant};
 
+use arrow_array::{RecordBatch, RecordBatchIterator, StringArray};
+use arrow_schema::{DataType, Field, Schema};
+use lance::{Dataset, index::DatasetIndexExt};
+use lance_index::{
+    IndexType,
+    scalar::{
+        FullTextSearchQuery,
+        inverted::{
+            InvertedIndexParams,
+            query::{FtsQuery, MatchQuery, Operator},
+        },
+    },
+};
 use lance_store::{LanceStore, Row};
 use tantivy::{
     Index, IndexWriter, Term,
     collector::Count,
     doc,
     query::{BooleanQuery, Query, TermQuery},
-    schema::{IndexRecordOption, STORED, STRING, Schema, TEXT},
+    schema::{IndexRecordOption, STORED, STRING, Schema as TantivySchema, TEXT},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -101,26 +114,86 @@ async fn lance(dir: &Path, n: usize) -> Result<()> {
         store.memory_bytes().await? >> 20
     );
     for words in SEARCHES {
-        let (mut count, mut top, mut found) = (vec![], vec![], 0);
+        let (mut count, mut ranked, mut top, mut found) = (vec![], vec![], vec![], 0);
         for _ in 0..15 {
             let t = Instant::now();
             found = store.count_matches(words).await?;
             count.push(t.elapsed().as_secs_f64() * 1e3);
             let t = Instant::now();
+            assert_eq!(store.count_ranked(words).await?, found);
+            ranked.push(t.elapsed().as_secs_f64() * 1e3);
+            let t = Instant::now();
             store.search(words, Some(100)).await?;
             top.push(t.elapsed().as_secs_f64() * 1e3);
         }
         println!(
-            "lance: {words:14} {found:8} found, count {:7.2} ms, best 100 {:7.2} ms",
+            "lance: {words:14} {found:8} found, count by filter {:7.2} ms, by search {:7.2} ms, best 100 {:7.2} ms",
             median(count),
+            median(ranked),
             median(top)
         );
     }
     Ok(())
 }
 
+/// The same rows in an ordinary Lance table, which is what moving them out of MemWAL gives.
+async fn main_table(dir: &Path, n: usize) -> Result<()> {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("_all", DataType::Utf8, false),
+        Field::new("_source", DataType::Utf8, false),
+    ]));
+    let batches = (0..n).step_by(BATCH * 16).map(|from| {
+        let rows = rows(from, (from + BATCH * 16).min(n));
+        let text = StringArray::from_iter_values(rows.iter().map(|r| &r.text));
+        let source = StringArray::from_iter_values(rows.iter().map(|r| &r.source));
+        RecordBatch::try_new(schema.clone(), vec![Arc::new(text), Arc::new(source)])
+    });
+    let batches: Vec<_> = batches.collect();
+    let uri = dir.to_str().ok_or("path")?;
+    let reader = RecordBatchIterator::new(batches, schema);
+    let mut table = Dataset::write(reader, uri, None).await?;
+    let params = InvertedIndexParams::default()
+        .stem(false)
+        .remove_stop_words(false)
+        .ascii_folding(false)
+        .max_token_length(None);
+    table
+        .create_index(&["_all"], IndexType::Inverted, None, &params, true)
+        .await?;
+    println!("main table: {} MB on disk", dir_bytes(dir) >> 20);
+    for words in SEARCHES {
+        let filter = format!("contains_tokens(_all, '{words}')");
+        let (mut by_filter, mut by_search, mut found) = (vec![], vec![], 0);
+        for _ in 0..15 {
+            let t = Instant::now();
+            found = table.count_rows(Some(filter.clone())).await?;
+            by_filter.push(t.elapsed().as_secs_f64() * 1e3);
+            let query = MatchQuery::new(words.to_string())
+                .with_column(Some("_all".to_string()))
+                .with_operator(Operator::And);
+            let mut scan = table.scan();
+            scan.full_text_search(FullTextSearchQuery::new_query(FtsQuery::Match(query)))?;
+            scan.project::<String>(&[])?.with_row_id();
+            let t = Instant::now();
+            assert_eq!(scan.try_into_batch().await?.num_rows(), found);
+            by_search.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        println!(
+            "main table: {words:14} {found:8} found, count by filter {:7.2} ms, by search {:7.2} ms",
+            median(by_filter),
+            median(by_search)
+        );
+    }
+    let mut scan = table.scan();
+    scan.filter("contains_tokens(_all, 'error')")?
+        .project::<String>(&[])?
+        .with_row_id();
+    println!("{}", scan.explain_plan(true).await?);
+    Ok(())
+}
+
 fn tantivy(dir: &Path, n: usize) -> Result<()> {
-    let mut schema = Schema::builder();
+    let mut schema = TantivySchema::builder();
     let text = schema.add_text_field("_all", TEXT);
     let source = schema.add_text_field("_source", STORED);
     let id = schema.add_text_field("_id", STRING);
@@ -186,5 +259,6 @@ async fn main() -> Result<()> {
     let dir = tempfile::tempdir()?;
     many_tables(&dir.path().join("many"), tables).await?;
     lance(&dir.path().join("lance"), n).await?;
+    main_table(&dir.path().join("main"), n).await?;
     tantivy(&dir.path().join("tantivy"), n)
 }

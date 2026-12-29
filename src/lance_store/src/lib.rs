@@ -106,7 +106,19 @@ impl LanceStore {
         strings(&scanner.try_into_batch().await?)
     }
 
+    /// Counts with a filter that the index answers, because a search would rank every match.
     pub async fn count_matches(&self, text: &str) -> Result<u64> {
+        let words = text.to_lowercase().replace('\'', "''");
+        let scanner = self
+            .scanner()
+            .await?
+            .with_memtable_filter_indexes(true)
+            .filter(&format!("contains_tokens({TEXT}, '{words}')"))?;
+        scanner.count_rows().await
+    }
+
+    /// [Self::count_matches] through a ranked search, to compare the two.
+    pub async fn count_ranked(&self, text: &str) -> Result<u64> {
         let scanner = self.scanner().await?.full_text_search(match_all(text))?;
         scanner.count_rows().await
     }
@@ -181,6 +193,8 @@ async fn open_table(uri: &str) -> Result<Dataset> {
         let params = InvertedIndexParams::default()
             .stem(false)
             .remove_stop_words(false)
+            // with a limit, Lance does not use the index for contains_tokens
+            .max_token_length(None)
             .ascii_folding(false);
         dataset
             .create_index(
@@ -240,7 +254,10 @@ fn to_batch(rows: &[Row]) -> Result<RecordBatch> {
         Arc::new(Int64Array::from_iter_values(
             rows.iter().map(|r| r.timestamp),
         )),
-        Arc::new(StringArray::from_iter_values(rows.iter().map(|r| &r.text))),
+        // contains_tokens is case sensitive
+        Arc::new(StringArray::from_iter_values(
+            rows.iter().map(|r| r.text.to_lowercase()),
+        )),
         Arc::new(StringArray::from_iter_values(
             rows.iter().map(|r| &r.source),
         )),
