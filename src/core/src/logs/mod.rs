@@ -62,6 +62,8 @@ pub mod bulk;
 pub mod columnar;
 pub mod hec;
 pub mod ingest;
+#[cfg(feature = "lance")]
+mod lance;
 pub mod loki;
 pub mod otlp;
 
@@ -836,6 +838,12 @@ async fn write_logs(
     let mut entries = schema_records_to_entries(org_id, stream_name, write_buf);
     if let Some(columnar) = columnar {
         entries.extend(columnar_entries(org_id, status, columnar, response_order)?);
+    }
+    #[cfg(feature = "lance")]
+    if lance::is_lance_stream(org_id, stream_name) {
+        let req_stats = lance::write(&entries).await?;
+        request_alerts.spawn();
+        return Ok(req_stats);
     }
     let writer =
         ingester::get_writer(thread_id, org_id, StreamType::Logs.as_str(), stream_name).await;

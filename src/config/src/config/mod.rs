@@ -2607,6 +2607,12 @@ pub struct Common {
     )]
     pub wal_fsync_delay_ms: u64,
     #[env_config(
+        name = "ZO_LANCE_STREAM",
+        default = "",
+        help = "Prototype: write this log stream, given as org/stream, to a Lance table instead. Needs the lance build feature. The stream cannot be queried"
+    )]
+    pub lance_stream: String,
+    #[env_config(
         name = "ZO_WAL_WRITE_QUEUE_ENABLED",
         default = false,
         help = "Enable write queue for WAL"

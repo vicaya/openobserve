@@ -81,6 +81,10 @@ impl JsonColumnar {
         flatten_level: u32,
         time_range: (i64, i64),
     ) -> Option<Self> {
+        #[cfg(feature = "lance")]
+        if super::lance::is_lance_stream(org_id, stream_name) {
+            return None;
+        }
         #[cfg(feature = "enterprise")]
         if super::ingest::sdr_acts_on(org_id, stream_name).await {
             return None;

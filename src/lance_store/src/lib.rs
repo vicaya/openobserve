@@ -1,0 +1,348 @@
+// Copyright 2026 OpenObserve Inc.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+//! Prototype: one log stream in a Lance table that is written through MemWAL.
+
+use std::{collections::HashMap, sync::Arc};
+
+use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
+use arrow_schema::{DataType, Field, Schema};
+pub use lance::Error;
+use lance::{
+    Dataset, Result,
+    dataset::{
+        builder::DatasetBuilder,
+        mem_wal::{DatasetMemWalExt, LsmScanner, ShardSnapshot, ShardWriter, ShardWriterConfig},
+    },
+    index::DatasetIndexExt,
+};
+use lance_index::{
+    IndexType,
+    scalar::{
+        FullTextSearchQuery,
+        inverted::{
+            InvertedIndexParams,
+            query::{FtsQuery, MatchQuery, Operator},
+        },
+    },
+};
+use lance_io::object_store::{ObjectStoreParams, StorageOptionsAccessor};
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+const ID: &str = "_id";
+const TIMESTAMP: &str = "_timestamp";
+const TEXT: &str = "_all";
+const SOURCE: &str = "_source";
+const TEXT_INDEX: &str = "_all_fts";
+const SHARD: Uuid = Uuid::from_u128(1);
+
+pub struct Row {
+    /// A row replaces an earlier one with the same id, so a resent record is stored once.
+    pub id: String,
+    pub timestamp: i64,
+    /// What a full text search looks at.
+    pub text: String,
+    /// The whole record as JSON.
+    pub source: String,
+}
+
+pub struct LanceStore {
+    dataset: Arc<Dataset>,
+    /// None after a failed write, until the next one opens a new writer.
+    writer: Mutex<Option<Arc<ShardWriter>>>,
+}
+
+impl LanceStore {
+    /// Opens the table, creates it if it is not there, and replays its WAL.
+    pub async fn open(uri: &str) -> Result<Self> {
+        let dataset = Arc::new(open_table(uri).await?);
+        let writer = Mutex::new(Some(open_writer(&dataset).await?));
+        Ok(Self { dataset, writer })
+    }
+
+    /// Returns after the rows are durable. After an error they may or may not be stored.
+    pub async fn append(&self, rows: &[Row]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let writer = self.writer().await?;
+        let result = writer.put(vec![to_batch(rows)?]).await;
+        if result.is_err() {
+            self.discard(&writer).await;
+        }
+        result.map(|_| ())
+    }
+
+    pub async fn count(&self) -> Result<u64> {
+        self.scanner().await?.count_rows().await
+    }
+
+    /// The JSON of every record.
+    pub async fn sources(&self) -> Result<Vec<String>> {
+        let scanner = self.scanner().await?.project(&[SOURCE])?;
+        strings(&scanner.try_into_batch().await?)
+    }
+
+    /// The JSON of the records that have every word of `text`, best match first.
+    pub async fn search(&self, text: &str, limit: Option<i64>) -> Result<Vec<String>> {
+        let scanner = self
+            .scanner()
+            .await?
+            .project(&[SOURCE])?
+            .full_text_search(match_all(text).limit(limit))?;
+        strings(&scanner.try_into_batch().await?)
+    }
+
+    pub async fn count_matches(&self, text: &str) -> Result<u64> {
+        let scanner = self.scanner().await?.full_text_search(match_all(text))?;
+        scanner.count_rows().await
+    }
+
+    /// Bytes that the rows and indexes in memory take.
+    pub async fn memory_bytes(&self) -> Result<usize> {
+        Ok(self.writer().await?.memory().retained_bytes())
+    }
+
+    /// Lance disables a writer for good when its WAL cannot be written, such as on a full disk.
+    async fn writer(&self) -> Result<Arc<ShardWriter>> {
+        let mut writer = self.writer.lock().await;
+        if let Some(writer) = writer.as_ref() {
+            return Ok(writer.clone());
+        }
+        let opened = open_writer(&self.dataset).await?;
+        *writer = Some(opened.clone());
+        Ok(opened)
+    }
+
+    async fn discard(&self, failed: &Arc<ShardWriter>) {
+        let mut writer = self.writer.lock().await;
+        if writer.as_ref().is_some_and(|w| Arc::ptr_eq(w, failed)) {
+            *writer = None;
+            // the tasks of a disabled writer would otherwise keep its memory
+            let _ = failed.abort().await;
+        }
+    }
+
+    async fn scanner(&self) -> Result<LsmScanner> {
+        let writer = self.writer().await?;
+        // memory first: rows that are flushed in between are then seen twice, not missed
+        let memory = writer.in_memory_memtable_refs().await?;
+        let mut shard = ShardSnapshot::new(SHARD);
+        if let Some(manifest) = writer.manifest().await? {
+            shard = shard.with_current_generation(manifest.current_generation);
+            for table in manifest.sstables {
+                shard = shard.with_sstable(table.generation, table.path);
+            }
+        }
+        Ok(
+            LsmScanner::new(self.dataset.clone(), vec![shard], vec![ID.to_string()])
+                .with_mem_wal_dir_id(writer.config().dir_id.clone())
+                .with_in_memory_memtables(SHARD, memory),
+        )
+    }
+}
+
+/// Without this Lance does not sync local files, even for "durable" writes.
+fn store_params() -> ObjectStoreParams {
+    ObjectStoreParams {
+        storage_options_accessor: Some(Arc::new(StorageOptionsAccessor::with_static_options(
+            HashMap::from([("local_fsync".to_string(), "true".to_string())]),
+        ))),
+        ..Default::default()
+    }
+}
+
+/// A crash can leave a table without its index or MemWAL, so each step checks for itself.
+async fn open_table(uri: &str) -> Result<Dataset> {
+    let opened = DatasetBuilder::from_uri(uri)
+        .with_store_params(store_params())
+        .load()
+        .await;
+    let mut dataset = match opened {
+        Ok(dataset) => dataset,
+        Err(Error::DatasetNotFound { .. }) => create_table(uri).await?,
+        Err(e) => return Err(e),
+    };
+    let indexes = dataset.load_indices().await?;
+    if !indexes.iter().any(|index| index.name == TEXT_INDEX) {
+        let params = InvertedIndexParams::default()
+            .stem(false)
+            .remove_stop_words(false)
+            .ascii_folding(false);
+        dataset
+            .create_index(
+                &[TEXT],
+                IndexType::Inverted,
+                Some(TEXT_INDEX.to_string()),
+                &params,
+                true,
+            )
+            .await?;
+    }
+    if dataset.mem_wal_index_details().await?.is_none() {
+        dataset
+            .initialize_mem_wal()
+            .maintained_indexes([TEXT_INDEX])
+            .execute()
+            .await?;
+    }
+    Ok(dataset)
+}
+
+async fn create_table(uri: &str) -> Result<Dataset> {
+    let schema = schema();
+    let empty = arrow_array::RecordBatchIterator::new(
+        vec![Ok(RecordBatch::new_empty(schema.clone()))],
+        schema,
+    );
+    let params = lance::dataset::WriteParams {
+        store_params: Some(store_params()),
+        ..Default::default()
+    };
+    Dataset::write(empty, uri, Some(params)).await
+}
+
+async fn open_writer(dataset: &Dataset) -> Result<Arc<ShardWriter>> {
+    let config = ShardWriterConfig::new(SHARD).with_durable_write(true);
+    Ok(Arc::new(dataset.mem_wal_writer(SHARD, config).await?))
+}
+
+fn schema() -> Arc<Schema> {
+    // Lance 15 also needs the key to scan: without one it takes all rows for the same row
+    let key = HashMap::from([(
+        "lance-schema:unenforced-primary-key".to_string(),
+        "true".to_string(),
+    )]);
+    Arc::new(Schema::new(vec![
+        Field::new(ID, DataType::Utf8, false).with_metadata(key),
+        Field::new(TIMESTAMP, DataType::Int64, false),
+        Field::new(TEXT, DataType::Utf8, false),
+        Field::new(SOURCE, DataType::Utf8, false),
+    ]))
+}
+
+fn to_batch(rows: &[Row]) -> Result<RecordBatch> {
+    let columns: Vec<Arc<dyn Array>> = vec![
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|r| &r.id))),
+        Arc::new(Int64Array::from_iter_values(
+            rows.iter().map(|r| r.timestamp),
+        )),
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|r| &r.text))),
+        Arc::new(StringArray::from_iter_values(
+            rows.iter().map(|r| &r.source),
+        )),
+    ];
+    Ok(RecordBatch::try_new(schema(), columns)?)
+}
+
+fn match_all(text: &str) -> FullTextSearchQuery {
+    let query = MatchQuery::new(text.to_string())
+        .with_column(Some(TEXT.to_string()))
+        .with_fuzziness(Some(0))
+        .with_operator(Operator::And);
+    FullTextSearchQuery::new_query(FtsQuery::Match(query))
+}
+
+fn strings(batch: &RecordBatch) -> Result<Vec<String>> {
+    let column = batch
+        .column_by_name(SOURCE)
+        .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+        .ok_or_else(|| Error::internal(format!("no {SOURCE} column in {}", batch.schema())))?;
+    Ok(column.iter().flatten().map(str::to_string).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(i: usize, text: &str) -> Row {
+        Row {
+            id: i.to_string(),
+            timestamp: i as i64,
+            text: text.to_string(),
+            source: format!("{{\"i\":{i}}}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_search_finds_records_with_every_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LanceStore::open(dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let rows = [
+            row(1, "disk is full"),
+            row(2, "Disk OK"),
+            row(3, "cpu full"),
+        ];
+        store.append(&rows).await.unwrap();
+        assert_eq!(store.count_matches("disk").await.unwrap(), 2);
+        assert_eq!(
+            store.search("full disk", None).await.unwrap(),
+            ["{\"i\":1}"]
+        );
+        assert_eq!(store.count_matches("dis").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_rows_survive_a_writer_that_was_never_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = dir.path().to_str().unwrap();
+        let store = LanceStore::open(uri).await.unwrap();
+        store.append(&[row(1, "first")]).await.unwrap();
+        std::mem::forget(store);
+
+        let store = LanceStore::open(uri).await.unwrap();
+        store.append(&[row(2, "second")]).await.unwrap();
+        assert_eq!(store.count().await.unwrap(), 2);
+        assert_eq!(store.count_matches("first").await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_a_resent_row_is_stored_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = dir.path().to_str().unwrap();
+        let store = LanceStore::open(uri).await.unwrap();
+        store
+            .append(&[row(1, "same"), row(2, "same")])
+            .await
+            .unwrap();
+        store.append(&[row(1, "same")]).await.unwrap();
+        assert_eq!(store.count().await.unwrap(), 2);
+        assert_eq!(store.count_matches("same").await.unwrap(), 2);
+        drop(store);
+
+        let store = LanceStore::open(uri).await.unwrap();
+        store.append(&[row(2, "same")]).await.unwrap();
+        assert_eq!(store.count().await.unwrap(), 2);
+        assert_eq!(store.count_matches("same").await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_a_failed_writer_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LanceStore::open(dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        store.append(&[row(1, "first")]).await.unwrap();
+        // another writer takes the shard, so the first one can never write again
+        let other = open_writer(&store.dataset).await.unwrap();
+        assert!(store.append(&[row(2, "refused")]).await.is_err());
+        drop(other);
+        store.append(&[row(3, "third")]).await.unwrap();
+        assert_eq!(store.count().await.unwrap(), 2);
+    }
+}
