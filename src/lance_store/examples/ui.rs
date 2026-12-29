@@ -3,10 +3,8 @@
 
 use std::{fs::File, ops::Range, path::Path, sync::Arc, time::Instant};
 
-use arrow::array::{AsArray as _, Datum as _};
-use arrow_array::{
-    Array as _, Int64Array, RecordBatch, RecordBatchIterator, StringArray, cast::AsArray as _,
-};
+use arrow::array::AsArray as _;
+use arrow_array::{Int64Array, RecordBatch, RecordBatchIterator, StringArray, cast::AsArray as _};
 use arrow_schema::{DataType, Field, Schema};
 use futures_util::TryStreamExt;
 use lance::{Dataset, index::DatasetIndexExt};

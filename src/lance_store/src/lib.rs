@@ -25,8 +25,9 @@ use arrow_array::{Array, Int64Array, RecordBatch, StringArray, cast::AsArray};
 use arrow_schema::{DataType, Field, Schema};
 use datafusion_expr::{col, lit};
 use futures_util::TryStreamExt;
+pub use lance::Error;
 use lance::{
-    Dataset, Error, Result,
+    Dataset, Result,
     dataset::{
         builder::DatasetBuilder,
         mem_wal::{DatasetMemWalExt, LsmScanner, ShardSnapshot, ShardWriter, ShardWriterConfig},
