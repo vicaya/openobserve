@@ -293,7 +293,6 @@ members = [
     "src/tantivy_utils",
     "src/web",
 ]
-exclude = ["vendor"]
 resolver = "2"
 
 [workspace.package]
@@ -649,5 +648,3 @@ zstd = "0.13"
 [patch.crates-io]
 # crates.io 3.5.0 reads past short inputs via _mm_loadu_si128 and trips debug UB checks on x86; 3.5.0-fix adds ogxd/gxhash#118 with unchanged hashes
 gxhash = { git = "https://github.com/openobserve/gxhash", branch = "3.5.0-fix" }
-# lance needs pco 1.0 and vortex needs 1.1, and cargo takes only one from crates.io. The copy takes pco from git
-lance-encoding = { path = "vendor/lance-encoding" }

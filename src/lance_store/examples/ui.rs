@@ -1,5 +1,5 @@
 //! Times the histogram that the logs page shows when it opens: Lance and MemWAL against parquet.
-//! cargo run --release -p lance_store --example ui -- ROWS
+//! cargo run --release -p lance_store --example ui -- ROWS RESENT
 
 use std::{fs::File, ops::Range, path::Path, sync::Arc, time::Instant};
 
@@ -133,11 +133,29 @@ async fn lance_table(dir: &Path, n: usize, expected: &mut Vec<Histogram>) -> Res
     Ok(())
 }
 
-async fn mem_wal(dir: &Path, n: usize, expected: &[Histogram]) -> Result<()> {
+async fn mem_wal(dir: &Path, n: usize, resent: usize, expected: &[Histogram]) -> Result<()> {
     let store = LanceStore::open(dir.to_str().ok_or("path")?).await?;
     for from in (0..n).step_by(BATCH) {
         let rows: Vec<Row> = (from..(from + BATCH).min(n)).map(|i| row(i, n)).collect();
         store.append(&rows).await?;
+    }
+    if resent > 0 {
+        let rows: Vec<Row> = (0..resent).map(|k| row(k * 997 % n, n)).collect();
+        store.append(&rows).await?;
+    }
+    for words in ["error", "warn", "error host7", "4242"] {
+        let (mut times, mut found) = (vec![], 0);
+        for _ in 0..TIMES {
+            let started = Instant::now();
+            found = store.count_matches(words).await?;
+            times.push(started.elapsed().as_secs_f64() * 1e3);
+        }
+        let first = times[0];
+        times.sort_by(f64::total_cmp);
+        println!(
+            "MemWAL count {words:14} {found:8} {:8.2} ms (first {first:.1})",
+            times[TIMES / 2]
+        );
     }
     for ((query, time, width), expected) in queries().into_iter().zip(expected) {
         let (mut times, mut histogram) = (vec![], Histogram::new());
@@ -251,14 +269,14 @@ fn parquet_file(path: &Path, n: usize, expected: &[Histogram]) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let n = std::env::args()
-        .nth(1)
-        .map_or(Ok(1_000_000), |n| n.parse())?;
+    let argument = |i, default| std::env::args().nth(i).map_or(Ok(default), |n| n.parse());
+    let n = argument(1, 1_000_000)?;
+    let resent = argument(2, 0)?;
     let dir = tempfile::tempdir_in(".")?;
     let mut expected = vec![];
     lance_table(&dir.path().join("table"), n, &mut expected).await?;
     assert_eq!(expected[..2], expected[2..]);
     assert_eq!(total(&expected[1]), n as u64);
     parquet_file(&dir.path().join("file.parquet"), n, &expected)?;
-    mem_wal(&dir.path().join("wal"), n, &expected).await
+    mem_wal(&dir.path().join("wal"), n, resent, &expected).await
 }

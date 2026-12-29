@@ -16,7 +16,8 @@
 //! Prototype: one log stream in a Lance table that is written through MemWAL.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     sync::Arc,
 };
@@ -32,6 +33,7 @@ use lance::{
         builder::DatasetBuilder,
         mem_wal::{DatasetMemWalExt, LsmScanner, ShardSnapshot, ShardWriter, ShardWriterConfig},
     },
+    deps::datafusion::common::ScalarValue,
     index::DatasetIndexExt,
 };
 use lance_datafusion::udf::CONTAINS_TOKENS_UDF;
@@ -76,6 +78,25 @@ pub struct LanceStore {
     dataset: Arc<Dataset>,
     /// None after a failed write, until the next one opens a new writer.
     writer: Mutex<Option<Arc<ShardWriter>>>,
+    ids: std::sync::Mutex<Ids>,
+}
+
+/// Tells Lance which ids it has to look for in newer files, instead of every one.
+#[derive(Default)]
+struct Ids {
+    /// Hashes, so an id can be taken for a repeated one, which only costs a lookup.
+    seen: HashSet<u64>,
+    repeated: Arc<HashSet<ScalarValue>>,
+}
+
+impl Ids {
+    fn add(&mut self, id: &str) {
+        let mut hasher = DefaultHasher::new();
+        id.hash(&mut hasher);
+        if !self.seen.insert(hasher.finish()) {
+            Arc::make_mut(&mut self.repeated).insert(ScalarValue::from(id));
+        }
+    }
 }
 
 impl LanceStore {
@@ -83,13 +104,40 @@ impl LanceStore {
     pub async fn open(uri: &str) -> Result<Self> {
         let dataset = Arc::new(open_table(uri).await?);
         let writer = Mutex::new(Some(open_writer(&dataset).await?));
-        Ok(Self { dataset, writer })
+        let store = Self {
+            dataset,
+            writer,
+            ids: Default::default(),
+        };
+        store.read_ids().await?;
+        Ok(store)
+    }
+
+    /// Finds the ids that are in more than one file, each of which has an id once.
+    async fn read_ids(&self) -> Result<()> {
+        let scanner = self
+            .every_copy()
+            .await?
+            .with_append_only(Default::default())
+            .project(&[ID])?;
+        let mut batches = scanner.try_into_stream().await?;
+        while let Some(batch) = batches.try_next().await? {
+            let column: &StringArray = batch.column(0).as_string();
+            let mut ids = self.ids.lock().expect("ids");
+            column.iter().flatten().for_each(|id| ids.add(id));
+        }
+        Ok(())
     }
 
     /// Returns after the rows are durable. After an error they may or may not be stored.
     pub async fn append(&self, rows: &[Row]) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
+        }
+        {
+            // before the write, so that a reader that sees a row knows its id
+            let mut ids = self.ids.lock().expect("ids");
+            rows.iter().for_each(|row| ids.add(&row.id));
         }
         let writer = self.writer().await?;
         let result = writer.put(vec![to_batch(rows)?]).await;
@@ -190,6 +238,13 @@ impl LanceStore {
     }
 
     async fn scanner(&self) -> Result<LsmScanner> {
+        let scanner = self.every_copy().await?;
+        // after the scanner was made, so that it has the ids of all its rows
+        let repeated = self.ids.lock().expect("ids").repeated.clone();
+        Ok(scanner.with_append_only(repeated))
+    }
+
+    async fn every_copy(&self) -> Result<LsmScanner> {
         let writer = self.writer().await?;
         // memory first: rows that are flushed in between are then seen twice, not missed
         let memory = writer.in_memory_memtable_refs().await?;
@@ -244,7 +299,9 @@ async fn open_table(uri: &str) -> Result<Dataset> {
             .remove_stop_words(false)
             // with a limit, Lance does not use the index for contains_tokens
             .max_token_length(None)
-            .ascii_folding(false);
+            .ascii_folding(false)
+            // the text is in lower case already, and so the index is exact
+            .lower_case(false);
         dataset
             .create_index(
                 &[TEXT],
@@ -319,7 +376,7 @@ fn to_batch(rows: &[Row]) -> Result<RecordBatch> {
 }
 
 fn match_all(text: &str) -> FullTextSearchQuery {
-    let query = MatchQuery::new(text.to_string())
+    let query = MatchQuery::new(text.to_lowercase())
         .with_column(Some(TEXT.to_string()))
         .with_fuzziness(Some(0))
         .with_operator(Operator::And);
@@ -421,6 +478,36 @@ mod tests {
         store.append(&[row(2, "same")]).await.unwrap();
         assert_eq!(store.count().await.unwrap(), 2);
         assert_eq!(store.count_matches("same").await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_copies_in_different_files_count_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = dir.path().to_str().unwrap();
+        let mut store = LanceStore::open(uri).await.unwrap();
+        for ids in [1..4, 3..6, 5..8] {
+            let rows: Vec<Row> = ids.map(|i| row(i, "same")).collect();
+            store.append(&rows).await.unwrap();
+            let writer = store.writer().await.unwrap();
+            writer.force_freeze_active().await.unwrap();
+            writer.wait_for_flush_drain().await.unwrap();
+        }
+        store
+            .append(&[row(1, "same"), row(9, "same")])
+            .await
+            .unwrap();
+        for reopened in [false, true] {
+            if reopened {
+                drop(store);
+                store = LanceStore::open(uri).await.unwrap();
+            }
+            assert_eq!(store.count().await.unwrap(), 8);
+            assert_eq!(store.count_matches("same").await.unwrap(), 8);
+            let histogram = store.histogram(0..10, 10).await.unwrap();
+            assert_eq!(histogram[&0].values().sum::<u64>(), 8);
+            let repeated = store.ids.lock().unwrap().repeated.len();
+            assert_eq!(repeated, 3);
+        }
     }
 
     #[tokio::test]
