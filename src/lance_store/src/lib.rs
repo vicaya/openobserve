@@ -22,24 +22,38 @@ use std::{
     sync::Arc,
 };
 
-use arrow_array::{Array, Int64Array, RecordBatch, StringArray, cast::AsArray};
+use arrow_array::{
+    Array, Int64Array, RecordBatch, StringArray,
+    cast::AsArray,
+    types::{Int64Type, UInt64Type},
+};
 use arrow_schema::{DataType, Field, Schema};
-use datafusion_expr::{col, lit};
-use futures_util::TryStreamExt;
+use datafusion_expr::{Expr, col, lit};
+use futures_util::{
+    TryStreamExt,
+    future::{try_join, try_join_all},
+};
 pub use lance::Error;
 use lance::{
     Dataset, Result,
     dataset::{
+        ProjectionRequest, ROW_ID,
         builder::DatasetBuilder,
-        mem_wal::{DatasetMemWalExt, LsmScanner, ShardSnapshot, ShardWriter, ShardWriterConfig},
+        mem_wal::{
+            DatasetMemWalExt, LsmScanner, ShardSnapshot, ShardWriter, ShardWriterConfig,
+            scanner::{InMemoryMemTables, SsTableCache},
+            util::sstable_uri,
+        },
         scanner::ColumnOrdering,
     },
     deps::datafusion::common::ScalarValue,
     index::DatasetIndexExt,
 };
 use lance_datafusion::udf::CONTAINS_TOKENS_UDF;
+use lance_file::version::LanceFileVersion;
 use lance_index::{
     IndexType,
+    mem_wal::SsTable,
     scalar::{
         FullTextSearchQuery,
         inverted::{
@@ -60,12 +74,13 @@ const LEVEL: &str = "_level";
 const SOURCE: &str = "_source";
 const TEXT_INDEX: &str = "_all_fts";
 const SHARD: Uuid = Uuid::from_u128(1);
+const MAX_OPEN_FILES: u64 = 1000;
 
 /// Counts by start of the bucket and level.
 pub type Histogram = BTreeMap<i64, BTreeMap<String, u64>>;
 
 pub struct Row {
-    /// A row replaces an earlier one with the same id, so a resent record is stored once.
+    /// A row with the id of an earlier one is that row sent again, and is found once.
     pub id: String,
     pub timestamp: i64,
     /// What a full text search looks at.
@@ -80,6 +95,15 @@ pub struct LanceStore {
     /// None after a failed write, until the next one opens a new writer.
     writer: Mutex<Option<Arc<ShardWriter>>>,
     ids: std::sync::Mutex<Ids>,
+    open_files: Arc<SsTableCache>,
+    /// The time of the newest row in each flushed file, by its URI.
+    newest_times: std::sync::Mutex<HashMap<String, i64>>,
+}
+
+struct Match {
+    timestamp: i64,
+    id: String,
+    source: String,
 }
 
 /// Tells Lance which ids it has to look for in newer files, instead of every one.
@@ -109,8 +133,12 @@ impl LanceStore {
             dataset,
             writer,
             ids: Default::default(),
+            open_files: Arc::new(SsTableCache::new(MAX_OPEN_FILES)),
+            newest_times: Default::default(),
         };
-        store.read_ids().await?;
+        let (_, files) = store.snapshot().await?;
+        // the times would otherwise be read by the first search, and slow it down
+        try_join(store.read_ids(), store.newest_first(files)).await?;
         Ok(store)
     }
 
@@ -181,18 +209,73 @@ impl LanceStore {
     }
 
     /// The JSON of the newest records that have every word of `text`, what the logs page lists.
-    pub async fn newest_matches(&self, text: &str, limit: i64) -> Result<Vec<String>> {
+    pub async fn newest_matches(&self, text: &str, limit: usize) -> Result<Vec<String>> {
         let filter = CONTAINS_TOKENS_UDF.call(vec![col(TEXT), lit(text.to_lowercase())]);
-        let newest_first = ColumnOrdering::desc_nulls_last(TIMESTAMP.to_string());
+        let (memory, files) = self.snapshot().await?;
+        let mut files = self.newest_first(files).await?;
         let scanner = self
-            .scanner()
+            .lsm_scanner(false, memory, vec![])
             .await?
+            .with_append_only(self.repeated())
             .with_memtable_filter_indexes(true)
-            .filter_expr(filter)
-            .project(&[SOURCE, TIMESTAMP])?
-            .order_by(Some(vec![newest_first]))?
-            .limit(Some(limit), None)?;
-        strings(&scanner.try_into_batch().await?)
+            .filter_expr(filter.clone())
+            .project(&[ID, TIMESTAMP, SOURCE])?
+            .order_by(Some(vec![newest_first()]))?
+            .limit(Some(limit as i64), None)?;
+        let in_memory = scanner.try_into_batch().await?;
+        let mut found = newest(matches(&in_memory, &in_memory)?, limit);
+        // one file is mostly enough, and a rare word that is in few files soon searches them all
+        let mut at_once = 1;
+        loop {
+            let oldest = found.last().filter(|_| found.len() == limit);
+            let oldest = oldest.map(|row| row.timestamp);
+            let can_add = |(time, _): &&(i64, _)| oldest.is_none_or(|oldest| *time > oldest);
+            let count = files.iter().take(at_once).take_while(can_add).count();
+            if count == 0 {
+                break;
+            }
+            let searches = files
+                .drain(..count)
+                .map(|(_, file)| tokio::spawn(newest_in_file(file, filter.clone(), limit)));
+            for search in searches.collect::<Vec<_>>() {
+                found.extend(search.await.map_err(|e| Error::internal(e.to_string()))??);
+            }
+            found = newest(found, limit);
+            at_once *= 4;
+        }
+        Ok(found.into_iter().map(|row| row.source).collect())
+    }
+
+    /// The files with the time of their newest row, from the newest to the oldest.
+    async fn newest_first(&self, files: Vec<SsTable>) -> Result<Vec<(i64, Arc<Dataset>)>> {
+        let writer = self.writer().await?;
+        let dir_id = &writer.config().dir_id;
+        let mut opened = try_join_all(files.iter().map(|file| async move {
+            let uri = sstable_uri(self.dataset.uri(), dir_id, &SHARD, &file.path);
+            let session = Some(self.dataset.session());
+            let store_params = Some(store_params());
+            let open = self.open_files.get_or_open(&uri, session, store_params);
+            self.newest_time(uri.clone(), open.await?).await
+        }))
+        .await?;
+        if !self.dataset.fragments().is_empty() {
+            let uri = self.dataset.uri().to_string();
+            opened.push(self.newest_time(uri, self.dataset.clone()).await?);
+        }
+        opened.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
+        Ok(opened)
+    }
+
+    async fn newest_time(&self, uri: String, file: Arc<Dataset>) -> Result<(i64, Arc<Dataset>)> {
+        let known = self.newest_times.lock().expect("times").get(&uri).copied();
+        if let Some(time) = known {
+            return Ok((time, file));
+        }
+        let newest = newest_times(&file, None, 1).await?;
+        let times = newest[TIMESTAMP].as_primitive::<Int64Type>();
+        let time = times.values().first().copied().unwrap_or(i64::MIN);
+        self.newest_times.lock().expect("times").insert(uri, time);
+        Ok((time, file))
     }
 
     /// [Self::count_matches] through a ranked search, to compare the two.
@@ -256,33 +339,50 @@ impl LanceStore {
     async fn scanner(&self) -> Result<LsmScanner> {
         let scanner = self.every_copy().await?;
         // after the scanner was made, so that it has the ids of all its rows
-        let repeated = self.ids.lock().expect("ids").repeated.clone();
-        Ok(scanner.with_append_only(repeated))
+        Ok(scanner.with_append_only(self.repeated()))
+    }
+
+    fn repeated(&self) -> Arc<HashSet<ScalarValue>> {
+        self.ids.lock().expect("ids").repeated.clone()
     }
 
     async fn every_copy(&self) -> Result<LsmScanner> {
+        let (memory, files) = self.snapshot().await?;
+        // Lance fails to filter by the index of a table that has no rows
+        let has_rows = !self.dataset.fragments().is_empty();
+        self.lsm_scanner(has_rows, memory, files).await
+    }
+
+    async fn snapshot(&self) -> Result<(InMemoryMemTables, Vec<SsTable>)> {
         let writer = self.writer().await?;
         // memory first: rows that are flushed in between are then seen twice, not missed
         let memory = writer.in_memory_memtable_refs().await?;
-        let mut shard = ShardSnapshot::new(SHARD);
-        if let Some(manifest) = writer.manifest().await? {
-            shard = shard.with_current_generation(manifest.current_generation);
-            for table in manifest.sstables {
-                shard = shard.with_sstable(table.generation, table.path);
-            }
+        let manifest = writer.manifest().await?;
+        Ok((memory, manifest.map_or(vec![], |m| m.sstables)))
+    }
+
+    async fn lsm_scanner(
+        &self,
+        with_table: bool,
+        memory: InMemoryMemTables,
+        files: Vec<SsTable>,
+    ) -> Result<LsmScanner> {
+        let mut shard = ShardSnapshot::new(SHARD).with_current_generation(memory.active.generation);
+        for file in files {
+            shard = shard.with_sstable(file.generation, file.path);
         }
         let key = vec![ID.to_string()];
-        // Lance fails to filter by the index of a table that has no rows
-        let scanner = if self.dataset.fragments().is_empty() {
+        let scanner = if with_table {
+            LsmScanner::new(self.dataset.clone(), vec![shard], key)
+        } else {
             let schema = Arc::new(Schema::from(self.dataset.schema()));
             LsmScanner::without_base_table(schema, self.dataset.uri(), vec![shard], key)
                 .with_session(self.dataset.session())
                 .with_store_params(store_params())
-        } else {
-            LsmScanner::new(self.dataset.clone(), vec![shard], key)
         };
         Ok(scanner
-            .with_mem_wal_dir_id(writer.config().dir_id.clone())
+            .with_sstable_cache(self.open_files.clone())
+            .with_mem_wal_dir_id(self.writer().await?.config().dir_id.clone())
             .with_in_memory_memtables(SHARD, memory))
     }
 }
@@ -346,6 +446,8 @@ async fn create_table(uri: &str) -> Result<Dataset> {
     );
     let params = lance::dataset::WriteParams {
         store_params: Some(store_params()),
+        // the default of Lance 15, so that an upgrade does not change the files unnoticed
+        data_storage_version: Some(LanceFileVersion::V2_2),
         ..Default::default()
     };
     Dataset::write(empty, uri, Some(params)).await
@@ -397,6 +499,53 @@ fn match_all(text: &str) -> FullTextSearchQuery {
         .with_fuzziness(Some(0))
         .with_operator(Operator::And);
     FullTextSearchQuery::new_query(FtsQuery::Match(query))
+}
+
+fn newest_first() -> ColumnOrdering {
+    ColumnOrdering::desc_nulls_last(TIMESTAMP.to_string())
+}
+
+/// The times and row ids of the newest matches.
+async fn newest_times(file: &Dataset, filter: Option<Expr>, limit: usize) -> Result<RecordBatch> {
+    let mut scan = file.scan();
+    if let Some(filter) = filter {
+        scan.filter_expr(filter);
+    }
+    scan.project(&[TIMESTAMP])?
+        .with_row_id()
+        .order_by(Some(vec![newest_first()]))?
+        .limit(Some(limit as i64), None)?;
+    scan.try_into_batch().await
+}
+
+/// Reads the text of the newest matches only, because a common word is in most rows.
+async fn newest_in_file(file: Arc<Dataset>, filter: Expr, limit: usize) -> Result<Vec<Match>> {
+    let newest = newest_times(&file, Some(filter), limit).await?;
+    let row_ids = newest[ROW_ID].as_primitive::<UInt64Type>().values();
+    let columns = ProjectionRequest::from_columns([ID, SOURCE], file.schema());
+    let rows = file.take_rows(row_ids, columns).await?;
+    matches(&newest, &rows)
+}
+
+fn matches(times: &RecordBatch, rows: &RecordBatch) -> Result<Vec<Match>> {
+    let times = times[TIMESTAMP].as_primitive::<Int64Type>().values();
+    let ids = rows[ID].as_string::<i32>().iter().flatten();
+    let rows = times.iter().zip(ids).zip(strings(rows)?);
+    let to_match = |((&timestamp, id), source): ((_, &str), _)| Match {
+        timestamp,
+        id: id.to_string(),
+        source,
+    };
+    Ok(rows.map(to_match).collect())
+}
+
+/// The newest `limit` rows, each id once.
+fn newest(mut found: Vec<Match>, limit: usize) -> Vec<Match> {
+    found.sort_by_key(|row| std::cmp::Reverse(row.timestamp));
+    let mut seen = HashSet::new();
+    found.retain(|row| seen.insert(row.id.clone()));
+    found.truncate(limit);
+    found
 }
 
 fn strings(batch: &RecordBatch) -> Result<Vec<String>> {
@@ -526,6 +675,44 @@ mod tests {
             assert_eq!(histogram[&0].values().sum::<u64>(), 8);
             let repeated = store.ids.lock().unwrap().repeated.len();
             assert_eq!(repeated, 3);
+        }
+    }
+
+    /// Files overlap in time, and the newest one has late rows, as edge clusters send them.
+    #[tokio::test]
+    async fn test_newest_matches_are_the_newest_of_all_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LanceStore::open(dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let text = |i: usize| match i {
+            0 => "even only once",
+            i if i % 2 == 0 => "even",
+            _ => "odd",
+        };
+        let files: [Vec<usize>; 4] = [
+            (0..40).collect(),
+            (60..90).chain(20..25).collect(),
+            (35..70).collect(),
+            (90..95).chain(5..15).collect(),
+        ];
+        for ids in files {
+            let rows: Vec<Row> = ids.into_iter().map(|i| row(i, text(i))).collect();
+            store.append(&rows).await.unwrap();
+            let writer = store.writer().await.unwrap();
+            writer.force_freeze_active().await.unwrap();
+            writer.wait_for_flush_drain().await.unwrap();
+        }
+        let rows: Vec<Row> = [95, 50, 3].map(|i| row(i, text(i))).into();
+        store.append(&rows).await.unwrap();
+        for word in ["even", "odd", "even once", "none"] {
+            for limit in [1, 2, 7, 30, 1000] {
+                let has_word = |i: &usize| word.split(' ').all(|w| text(*i).contains(w));
+                let expected = (0..96).rev().filter(has_word).take(limit);
+                let expected: Vec<String> = expected.map(|i| row(i, "").source).collect();
+                let found = store.newest_matches(word, limit).await.unwrap();
+                assert_eq!(found, expected, "{word} {limit}");
+            }
         }
     }
 

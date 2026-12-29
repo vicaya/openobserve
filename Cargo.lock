@@ -8143,6 +8143,7 @@ dependencies = [
  "futures-util",
  "lance",
  "lance-datafusion",
+ "lance-file",
  "lance-index",
  "lance-io",
  "parquet",

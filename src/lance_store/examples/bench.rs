@@ -234,7 +234,7 @@ async fn query_mem_wal(dir: &Path, n: usize) -> Result<()> {
         });
         assert_eq!(count.await? as usize, expected.count);
         let newest = time("memwal", "newest 100", words, async || {
-            Ok(store.newest_matches(words, LIMIT as i64).await?)
+            Ok(store.newest_matches(words, LIMIT).await?)
         });
         assert_eq!(newest.await?, expected.newest);
         let best = time("memwal", "best 100", words, async || {
