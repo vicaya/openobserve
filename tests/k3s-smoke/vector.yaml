@@ -4,13 +4,16 @@ sources:
     type: file
     include: [/input/lines.log]
     data_dir: /data
+    offset_key: offset
     fingerprint: { strategy: device_and_inode }
 transforms:
   event:
     type: remap
     inputs: [lines]
     source: |
-      . = { "n": to_int!(.message), "edge": "${EDGE}", "timestamp": .timestamp }
+      # the same after a crash of Vector, unlike a random id
+      id = "${EDGE}-" + to_string!(.offset)
+      . = { "n": to_int!(.message), "edge": "${EDGE}", "timestamp": .timestamp, "event_id": id }
   metric:
     type: log_to_metric
     inputs: [event]

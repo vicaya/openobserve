@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Edge Vectors send logs and metrics to one OpenObserve on k3s while both get killed and run out of
 # disk. Usage: VECTOR_BIN=path OPENOBSERVE_BIN=path tests/k3s-smoke/run.sh   (needs docker, python3)
+# With LANCE_DUMP_BIN=path, the logs go to a Lance table. That needs an OpenObserve with the lance feature.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -47,22 +48,45 @@ kill_all() {
     node sh -c "kill -9 \$(pidof $1)"
 }
 
+# The server owns its table, so this reads a copy.
+dump_lance_logs() {
+    rm -rf "$work/lance"
+    # docker cp cannot see into a tmpfs mount
+    node tar -C /smoke/openobserve -cf - lance | tar -C "$work" -xf -
+    "$LANCE_DUMP_BIN" "$work/lance/default/smoke_log"
+}
+
 # Prints "stream complete_edges missing resent", or fails when OpenObserve cannot answer.
 arrived() {
-    python3 - "$(docker port "$NODE" 30080)" "$EDGES" "$LINES" <<'PY'
-import base64, json, sys, time, urllib.request
-addr, edges, lines = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+    local dump=
+    if [ -n "${LANCE_DUMP_BIN:-}" ]; then
+        dump=$work/logs.json
+        dump_lance_logs >"$dump" || return
+    fi
+    python3 - "$(docker port "$NODE" 30080)" "$EDGES" "$LINES" "$dump" <<'PY'
+import base64, collections, json, sys, time, urllib.request
+addr, edges, lines, dump = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 now = int(time.time() * 1e6)
 auth = "Basic " + base64.b64encode(b"root@example.com:Complexpass#123").decode()
-for kind, stream in (("logs", "smoke_log"), ("metrics", "smoke_metric")):
+def query(kind, stream):
     sql = f'select edge, count(*) as total, count(distinct n) as lines from "{stream}" group by edge'
-    query = {"sql": sql, "start_time": now - 3600 * 10**6, "end_time": now, "from": 0, "size": 100}
+    body = {"sql": sql, "start_time": now - 3600 * 10**6, "end_time": now, "from": 0, "size": 100}
     req = urllib.request.Request(
         f"http://{addr}/api/default/_search?type={kind}",
-        json.dumps({"query": query}).encode(),
+        json.dumps({"query": body}).encode(),
         {"Authorization": auth, "Content-Type": "application/json"},
     )
-    hits = json.load(urllib.request.urlopen(req, timeout=10))["hits"]
+    return json.load(urllib.request.urlopen(req, timeout=10))["hits"]
+
+def read_dump():
+    seen = collections.defaultdict(list)
+    for line in open(dump):
+        record = json.loads(line)
+        seen[record["edge"]].append(record["n"])
+    return [{"total": len(ns), "lines": len(set(ns))} for ns in seen.values()]
+
+logs = read_dump() if dump else query("logs", "smoke_log")
+for kind, hits in (("logs", logs), ("metrics", query("metrics", "smoke_metric"))):
     got = sum(h["lines"] for h in hits)
     complete = sum(h["lines"] == lines for h in hits)
     print(kind, complete, edges * lines - got, sum(h["total"] for h in hits) - got)
@@ -76,6 +100,9 @@ load_image vector "$VECTOR_BIN"
 docker cp -q . "$NODE:/smoke/test"
 node kubectl create configmap vector --from-file=/smoke/test/vector.yaml >/dev/null
 node kubectl apply -f /smoke/test/k8s.yaml >/dev/null
+if [ -n "${LANCE_DUMP_BIN:-}" ]; then
+    node kubectl set env statefulset/openobserve ZO_LANCE_STREAM=default/smoke_log >/dev/null
+fi
 node kubectl rollout status statefulset/openobserve --timeout=90s
 node kubectl rollout status statefulset/edge --timeout=60s
 
