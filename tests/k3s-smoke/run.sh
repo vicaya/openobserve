@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Edge Vectors send logs and metrics to one OpenObserve on k3s while both get killed and run out of
+# disk. Usage: VECTOR_BIN=path OPENOBSERVE_BIN=path tests/k3s-smoke/run.sh   (needs docker, python3)
+set -euo pipefail
+cd "$(dirname "$0")"
+
+NODE=k3s-smoke
+EDGES=5
+LINES=600
+work=$(mktemp -d)
+
+cleanup() {
+    docker rm -fv "$NODE" >/dev/null 2>&1 || true
+    rm -rf "$work"
+}
+
+node() { docker exec "$NODE" "$@"; }
+
+load_image() {
+    install -D "$2" "$work/$1/$1"
+    docker build -q -t "smoke/$1" --build-arg "APP=$1" -f Dockerfile "$work/$1" >/dev/null
+    docker save "smoke/$1" | docker exec -i "$NODE" ctr images import - >/dev/null
+}
+
+start_node() {
+    # The full-disk steps fill these two tmpfs mounts; everything else is on the node's volume.
+    docker run -d --name "$NODE" --privileged --tmpfs /run --tmpfs /var/run \
+        --tmpfs /smoke/openobserve:size=1g --tmpfs /smoke/edges/edge-0:size=700m \
+        -p 127.0.0.1::30080 rancher/k3s:v1.33.6-k3s1 server --disable-helm-controller \
+        --disable coredns,traefik,servicelb,metrics-server,local-storage >/dev/null
+    timeout 90 bash -c "until docker exec $NODE kubectl get nodes 2>/dev/null | grep -qw Ready; do sleep 1; done"
+    # Loaded from here so that the node needs no registry access.
+    docker pull -q rancher/mirrored-pause:3.6 >/dev/null
+    docker save rancher/mirrored-pause:3.6 | docker exec -i "$NODE" ctr images import - >/dev/null
+    for ((e = 0; e < EDGES; e++)); do node mkdir -p "/smoke/input/edge-$e"; done
+}
+
+start_writers() {
+    docker exec -d "$NODE" sh -c "i=0; while [ \$i -lt $LINES ]; do i=\$((i+1))
+        for f in /smoke/input/*; do echo \$i >> \$f/lines.log; done; sleep 0.1; done"
+}
+
+fill_disk() { node sh -c "dd if=/dev/zero of=$1/filler bs=1M; dd if=/dev/zero of=$1/filler2 bs=512" >/dev/null 2>&1 || true; }
+free_disk() { node rm -f "$1/filler" "$1/filler2"; }
+kill_all() {
+    echo "kill -9 $1"
+    node sh -c "kill -9 \$(pidof $1)"
+}
+
+# Prints "stream complete_edges missing resent", or fails when OpenObserve cannot answer.
+arrived() {
+    python3 - "$(docker port "$NODE" 30080)" "$EDGES" "$LINES" <<'PY'
+import base64, json, sys, time, urllib.request
+addr, edges, lines = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+now = int(time.time() * 1e6)
+auth = "Basic " + base64.b64encode(b"root@example.com:Complexpass#123").decode()
+for kind, stream in (("logs", "smoke_log"), ("metrics", "smoke_metric")):
+    sql = f'select edge, count(*) as total, count(distinct n) as lines from "{stream}" group by edge'
+    query = {"sql": sql, "start_time": now - 3600 * 10**6, "end_time": now, "from": 0, "size": 100}
+    req = urllib.request.Request(
+        f"http://{addr}/api/default/_search?type={kind}",
+        json.dumps({"query": query}).encode(),
+        {"Authorization": auth, "Content-Type": "application/json"},
+    )
+    hits = json.load(urllib.request.urlopen(req, timeout=10))["hits"]
+    got = sum(h["lines"] for h in hits)
+    complete = sum(h["lines"] == lines for h in hits)
+    print(kind, complete, edges * lines - got, sum(h["total"] for h in hits) - got)
+PY
+}
+
+trap cleanup EXIT
+start_node
+load_image openobserve "$OPENOBSERVE_BIN"
+load_image vector "$VECTOR_BIN"
+docker cp -q . "$NODE:/smoke/test"
+node kubectl create configmap vector --from-file=/smoke/test/vector.yaml >/dev/null
+node kubectl apply -f /smoke/test/k8s.yaml >/dev/null
+node kubectl rollout status statefulset/openobserve --timeout=90s
+node kubectl rollout status statefulset/edge --timeout=60s
+
+start_writers
+sleep 10
+kill_all openobserve
+sleep 15
+echo "fill the disks of OpenObserve and edge-0"
+fill_disk /smoke/openobserve
+fill_disk /smoke/edges/edge-0
+sleep 10
+kill_all openobserve
+kill_all vector
+free_disk /smoke/openobserve
+free_disk /smoke/edges/edge-0
+sleep 2
+node kubectl rollout status statefulset/openobserve --timeout=60s
+sleep 3
+kill_all openobserve
+
+for ((i = 0; i < 60; i++)); do
+    sleep 3
+    result=$(arrived 2>/dev/null) || continue
+    if [ "$(awk -v e=$EDGES '$2 == e' <<<"$result" | wc -l)" = 2 ]; then break; fi
+done
+node kubectl get pods
+echo "stream  complete_edges  missing  resent   ($EDGES edges, $LINES lines each)"
+echo "${result:-OpenObserve did not answer}"
+[ "$(awk -v e=$EDGES '$2 == e' <<<"$result" | wc -l)" = 2 ] && echo PASS || { echo FAIL; exit 1; }

@@ -1,0 +1,42 @@
+data_dir: /data
+sources:
+  lines:
+    type: file
+    include: [/input/lines.log]
+    data_dir: /data
+    fingerprint: { strategy: device_and_inode }
+transforms:
+  event:
+    type: remap
+    inputs: [lines]
+    source: |
+      . = { "n": to_int!(.message), "edge": "${EDGE}", "timestamp": .timestamp }
+  metric:
+    type: log_to_metric
+    inputs: [event]
+    metrics:
+      - { type: gauge, field: n, name: smoke_metric, tags: { edge: "{{edge}}", n: "{{n}}" } }
+sinks:
+  logs:
+    type: http
+    inputs: [event]
+    uri: http://${OPENOBSERVE_SERVICE_HOST}:5080/api/default/smoke_log/_json
+    encoding: { codec: json }
+    auth: &auth { strategy: basic, user: root@example.com, password: "Complexpass#123" }
+    healthcheck: { enabled: false }
+    acknowledgements: { enabled: true }
+    batch: { max_events: 10, timeout_secs: 1 }
+    retry_strategy: { type: all }
+    request: &request { retry_max_duration_secs: 5 }
+    buffer: &buffer { type: disk, max_size: 268435488, when_full: block }
+  metrics:
+    type: prometheus_remote_write
+    inputs: [metric]
+    endpoint: http://${OPENOBSERVE_SERVICE_HOST}:5080/api/default/prometheus/api/v1/write
+    auth: *auth
+    healthcheck: { enabled: false }
+    acknowledgements: { enabled: true }
+    batch: { max_events: 10, timeout_secs: 1, aggregate: false }
+    retry_strategy: { type: all }
+    request: *request
+    buffer: *buffer
