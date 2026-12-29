@@ -8,7 +8,10 @@ license.workspace = true
 [dependencies]
 arrow-array = "59.2"
 arrow-schema = "59.2"
+# the version Lance uses, not the one of OpenObserve
+datafusion-expr = { version = "55", default-features = false }
 lance = { version = "15.0.0", default-features = false }
+lance-datafusion = { version = "15.0.0", default-features = false }
 lance-index = { version = "15.0.0", default-features = false }
 lance-io = { version = "15.0.0", default-features = false }
 serde_json.workspace = true

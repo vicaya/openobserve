@@ -19,15 +19,16 @@ use std::{collections::HashMap, sync::Arc};
 
 use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
-pub use lance::Error;
+use datafusion_expr::{col, lit};
 use lance::{
-    Dataset, Result,
+    Dataset, Error, Result,
     dataset::{
         builder::DatasetBuilder,
         mem_wal::{DatasetMemWalExt, LsmScanner, ShardSnapshot, ShardWriter, ShardWriterConfig},
     },
     index::DatasetIndexExt,
 };
+use lance_datafusion::udf::CONTAINS_TOKENS_UDF;
 use lance_index::{
     IndexType,
     scalar::{
@@ -108,12 +109,13 @@ impl LanceStore {
 
     /// Counts with a filter that the index answers, because a search would rank every match.
     pub async fn count_matches(&self, text: &str) -> Result<u64> {
-        let words = text.to_lowercase().replace('\'', "''");
+        // the MemWAL scanner's SQL parser does not know contains_tokens
+        let filter = CONTAINS_TOKENS_UDF.call(vec![col(TEXT), lit(text.to_lowercase())]);
         let scanner = self
             .scanner()
             .await?
             .with_memtable_filter_indexes(true)
-            .filter(&format!("contains_tokens({TEXT}, '{words}')"))?;
+            .filter_expr(filter);
         scanner.count_rows().await
     }
 
@@ -159,11 +161,19 @@ impl LanceStore {
                 shard = shard.with_sstable(table.generation, table.path);
             }
         }
-        Ok(
-            LsmScanner::new(self.dataset.clone(), vec![shard], vec![ID.to_string()])
-                .with_mem_wal_dir_id(writer.config().dir_id.clone())
-                .with_in_memory_memtables(SHARD, memory),
-        )
+        let key = vec![ID.to_string()];
+        // Lance fails to filter by the index of a table that has no rows
+        let scanner = if self.dataset.fragments().is_empty() {
+            let schema = Arc::new(Schema::from(self.dataset.schema()));
+            LsmScanner::without_base_table(schema, self.dataset.uri(), vec![shard], key)
+                .with_session(self.dataset.session())
+                .with_store_params(store_params())
+        } else {
+            LsmScanner::new(self.dataset.clone(), vec![shard], key)
+        };
+        Ok(scanner
+            .with_mem_wal_dir_id(writer.config().dir_id.clone())
+            .with_in_memory_memtables(SHARD, memory))
     }
 }
 
@@ -312,6 +322,13 @@ mod tests {
             ["{\"i\":1}"]
         );
         assert_eq!(store.count_matches("dis").await.unwrap(), 0);
+
+        let long = "a".repeat(100);
+        store.append(&[row(4, &long)]).await.unwrap();
+        for (words, found) in [("DISK", 2), ("full disk", 1), ("it's", 0), (&long, 1)] {
+            assert_eq!(store.count_matches(words).await.unwrap(), found, "{words}");
+            assert_eq!(store.count_ranked(words).await.unwrap(), found, "{words}");
+        }
     }
 
     #[tokio::test]

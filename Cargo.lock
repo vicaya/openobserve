@@ -8156,8 +8156,10 @@ version = "0.1.0"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",
+ "datafusion-expr 55.3.0",
  "futures-util",
  "lance",
+ "lance-datafusion",
  "lance-index",
  "lance-io",
  "serde_json",
