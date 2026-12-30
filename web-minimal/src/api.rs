@@ -22,7 +22,7 @@ use leptos::prelude::document;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::query::{self, Bucket, Field, Histogram};
+use crate::query::{self, Field};
 
 pub const PAGE_SIZE: usize = 100;
 
@@ -127,7 +127,7 @@ fn url(path: &str) -> String {
     format!("{}{path}", root.trim_end_matches('/'))
 }
 
-fn encode(text: &str) -> String {
+pub fn encode(text: &str) -> String {
     js_sys::encode_uri_component(text).into()
 }
 
@@ -155,7 +155,7 @@ async fn error(response: Response) -> Error {
     })
 }
 
-async fn read<T: DeserializeOwned>(response: Response) -> Result<T> {
+pub async fn read<T: DeserializeOwned>(response: Response) -> Result<T> {
     if !response.ok() {
         return Err(error(response).await);
     }
@@ -167,7 +167,7 @@ async fn get<T: DeserializeOwned>(path: &str) -> Result<T> {
     read(Request::get(&url(path)).send().await?).await
 }
 
-fn post(path: &str) -> RequestBuilder {
+pub fn post(path: &str) -> RequestBuilder {
     Request::post(&url(path))
 }
 
@@ -212,50 +212,11 @@ pub async fn streams(org: String, kind: &str) -> Result<Vec<Stream>> {
 pub struct Search {
     pub org: String,
     pub stream: String,
-    pub where_clause: String,
+    /// What [`crate::backend::filter`] made of the user's text.
+    pub filter: String,
     pub level: Option<String>,
     pub start: i64,
     pub end: i64,
-}
-
-impl Search {
-    async fn run<T: DeserializeOwned>(
-        &self,
-        sql: String,
-        from: usize,
-        size: i64,
-    ) -> Result<Vec<T>> {
-        #[derive(Deserialize)]
-        struct Body<T> {
-            hits: Vec<T>,
-            #[serde(default)]
-            function_error: Vec<String>,
-        }
-        let query = json!({ "query": {
-            "sql": sql, "start_time": self.start, "end_time": self.end, "from": from, "size": size,
-        }});
-        let path = format!("/api/{}/_search?type=logs", encode(&self.org));
-        let body: Body<T> = read(post(&path).json(&query)?.send().await?).await?;
-        match body.function_error.is_empty() || !body.hits.is_empty() {
-            true => Ok(body.hits),
-            false => Err(Error::Message(body.function_error.join(", "))),
-        }
-    }
-
-    pub async fn rows(&self, from: usize) -> Result<Vec<Value>> {
-        let sql = query::rows_sql(&self.stream, &self.where_clause);
-        self.run(sql, from, PAGE_SIZE as i64).await
-    }
-
-    pub async fn histogram(&self) -> Result<Histogram> {
-        let step = query::step_seconds(self.start, self.end);
-        let level = self.level.as_deref();
-        let sql = query::histogram_sql(&self.stream, &self.where_clause, level, step);
-        let buckets: Vec<Bucket> = self.run(sql, 0, 5000).await?;
-        let mut histogram = Histogram::new(self.start, self.end, step);
-        histogram.add(&buckets);
-        Ok(histogram)
-    }
 }
 
 pub async fn metric(org: String, promql: String, start: i64, end: i64) -> Result<Vec<Series>> {

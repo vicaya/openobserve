@@ -1,0 +1,50 @@
+[package]
+name = "edge-server"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0"
+publish = false
+
+# Not part of the main server's workspace: this server shares no code with it.
+[workspace]
+
+[dependencies]
+arrow-array = "59"
+arrow-schema = "59"
+arrow-select = "59"
+axum = { version = "0.8", default-features = false, features = ["http1", "form", "json", "query", "tokio"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+crc32fast = "1"
+futures = "0.3"
+hmac = "0.12"
+lance-core = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts", default-features = false }
+lance-encoding = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts", default-features = false }
+lance-file = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts", default-features = false }
+lance-io = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts", default-features = false }
+lance-table = { git = "https://github.com/vicaya/lance", branch = "claude/memwal-counts", default-features = false }
+libc = "0.2"
+mimalloc = { version = "0.1", default-features = false }
+object_store = { version = "0.14", default-features = false }
+promql-parser = "0.11"
+prost = "0.14"
+regex = "1"
+roaring = "0.11"
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+snap = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http = { version = "0.6", features = ["decompression-gzip", "decompression-zstd"] }
+uuid = { version = "1", features = ["v4"] }
+zstd = "0.13"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -56,7 +56,7 @@ pub fn Overview() -> impl IntoView {
             org: org.get_untracked(),
             level: level_field(stream.fields()),
             stream: stream.name,
-            where_clause: String::new(),
+            filter: String::new(),
             start,
             end,
         });

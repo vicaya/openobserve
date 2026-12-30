@@ -11,6 +11,10 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# talks to the small server in edge-server/ instead of OpenObserve
+edge = []
+
 [dependencies]
 form_urlencoded = "1.2"
 gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }

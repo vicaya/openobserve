@@ -20,6 +20,12 @@ use leptos::{prelude::*, task::spawn_local};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 mod api;
+#[cfg(feature = "edge")]
+#[path = "edge.rs"]
+mod backend;
+#[cfg(not(feature = "edge"))]
+#[path = "sql.rs"]
+mod backend;
 mod chart;
 mod controls;
 mod pages;

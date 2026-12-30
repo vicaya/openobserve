@@ -18,9 +18,10 @@ use serde_json::Value;
 
 use crate::{
     api::{self, PAGE_SIZE, Search},
+    backend::filter,
     chart::Bars,
     controls::{Problem, TimeControls},
-    query::{Histogram, Level, Range, count, filter_term, level_field, step_seconds, where_clause},
+    query::{Histogram, Level, Range, count, filter_term, level_field, step_seconds},
     state::{load, state},
     time,
 };
@@ -62,7 +63,7 @@ pub fn Logs() -> impl IntoView {
         Some(Search {
             org: org.get(),
             stream: stream.get(),
-            where_clause: where_clause(&search_text.get(), &fields),
+            filter: filter(&search_text.get(), &fields),
             level: level_field(&fields),
             start,
             end,
