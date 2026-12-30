@@ -15,6 +15,9 @@ cargo build --release --features minimal-ui
 A debug build of the server reads `web-minimal/dist` from the disk, so that a changed UI needs no
 new server.
 
+`web-minimal/build.sh edge` builds it for the small server in [edge-server/](../edge-server), into
+`dist-edge`.
+
 ## Search
 
 | Term | Finds records |

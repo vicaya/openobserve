@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Edge Vectors send logs and metrics to one OpenObserve on k3s while both get killed and run out of
 # disk. Usage: VECTOR_BIN=path OPENOBSERVE_BIN=path tests/k3s-smoke/run.sh   (needs docker, python3)
+# With SMALL_SERVER=1, OPENOBSERVE_BIN is the small server of edge-server/, which has no SQL.
 # With LANCE_DUMP_BIN=path, the logs go to a Lance table. That needs an OpenObserve with the lance feature.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -63,20 +64,36 @@ arrived() {
         dump=$work/logs.json
         dump_lance_logs >"$dump" || return
     fi
-    python3 - "$(docker port "$NODE" 30080)" "$EDGES" "$LINES" "$dump" <<'PY'
+    python3 - "$(docker port "$NODE" 30080)" "$EDGES" "$LINES" "$dump" "${SMALL_SERVER:-}" <<'PY'
 import base64, collections, json, sys, time, urllib.request
 addr, edges, lines, dump = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+small = sys.argv[5]
 now = int(time.time() * 1e6)
 auth = "Basic " + base64.b64encode(b"root@example.com:Complexpass#123").decode()
+def fetch(path, body=None):
+    headers = {"Authorization": auth, "Content-Type": "application/json"}
+    data = json.dumps(body).encode() if body else None
+    req = urllib.request.Request(f"http://{addr}/api/default/{path}", data, headers)
+    return json.load(urllib.request.urlopen(req, timeout=10))
+
+def query_small(kind, stream):
+    if kind == "metrics":
+        # a line that was sent twice is the same sample
+        found = fetch(f"prometheus/api/v1/series?match[]={stream}")["data"]
+    else:
+        body = {"stream": stream, "start": now - 3600 * 10**6, "end": now, "size": 100000}
+        found = fetch("_query", body)["hits"]
+    seen = collections.defaultdict(list)
+    for record in found:
+        seen[record["edge"]].append(record["n"])
+    return [{"total": len(ns), "lines": len(set(ns))} for ns in seen.values()]
+
 def query(kind, stream):
+    if small:
+        return query_small(kind, stream)
     sql = f'select edge, count(*) as total, count(distinct n) as lines from "{stream}" group by edge'
     body = {"sql": sql, "start_time": now - 3600 * 10**6, "end_time": now, "from": 0, "size": 100}
-    req = urllib.request.Request(
-        f"http://{addr}/api/default/_search?type={kind}",
-        json.dumps({"query": body}).encode(),
-        {"Authorization": auth, "Content-Type": "application/json"},
-    )
-    return json.load(urllib.request.urlopen(req, timeout=10))["hits"]
+    return fetch(f"_search?type={kind}", {"query": body})["hits"]
 
 def read_dump():
     seen = collections.defaultdict(list)
