@@ -78,6 +78,119 @@ inherits = "release"
 codegen-units = 1
 lto = "thin"
 
+# Small image for edge devices: optimizes for size except in the code that scans and compresses data.
+[profile.release-edge]
+inherits = "release-prod"
+opt-level = "s"
+
+[profile.release-edge.package.aho-corasick]
+opt-level = 3
+
+[profile.release-edge.package.arrow]
+opt-level = 3
+
+[profile.release-edge.package.arrow-arith]
+opt-level = 3
+
+[profile.release-edge.package.arrow-array]
+opt-level = 3
+
+[profile.release-edge.package.arrow-buffer]
+opt-level = 3
+
+[profile.release-edge.package.arrow-cast]
+opt-level = 3
+
+[profile.release-edge.package.arrow-data]
+opt-level = 3
+
+[profile.release-edge.package.arrow-ord]
+opt-level = 3
+
+[profile.release-edge.package.arrow-row]
+opt-level = 3
+
+[profile.release-edge.package.arrow-select]
+opt-level = 3
+
+[profile.release-edge.package.arrow-string]
+opt-level = 3
+
+[profile.release-edge.package.bitpacking]
+opt-level = 3
+
+[profile.release-edge.package.datafusion-common]
+opt-level = 3
+
+[profile.release-edge.package.datafusion-datasource]
+opt-level = 3
+
+[profile.release-edge.package.datafusion-datasource-parquet]
+opt-level = 3
+
+[profile.release-edge.package.datafusion-execution]
+opt-level = 3
+
+[profile.release-edge.package.datafusion-functions]
+opt-level = 3
+
+[profile.release-edge.package.datafusion-functions-aggregate]
+opt-level = 3
+
+[profile.release-edge.package.datafusion-functions-aggregate-common]
+opt-level = 3
+
+[profile.release-edge.package.datafusion-physical-expr]
+opt-level = 3
+
+[profile.release-edge.package.datafusion-physical-expr-common]
+opt-level = 3
+
+[profile.release-edge.package.datafusion-physical-plan]
+opt-level = 3
+
+[profile.release-edge.package.libmimalloc-sys]
+opt-level = 3
+
+[profile.release-edge.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.release-edge.package.lz4_flex]
+opt-level = 3
+
+[profile.release-edge.package.memchr]
+opt-level = 3
+
+[profile.release-edge.package.parquet]
+opt-level = 3
+
+[profile.release-edge.package.regex-automata]
+opt-level = 3
+
+[profile.release-edge.package.snap]
+opt-level = 3
+
+[profile.release-edge.package.tantivy]
+opt-level = 3
+
+[profile.release-edge.package.tantivy-bitpacker]
+opt-level = 3
+
+[profile.release-edge.package.tantivy-columnar]
+opt-level = 3
+
+[profile.release-edge.package.tantivy-fst]
+opt-level = 3
+
+[profile.release-edge.package.tantivy-sstable]
+opt-level = 3
+
+[profile.release-edge.package.tantivy-stacker]
+opt-level = 3
+
+[profile.release-edge.package.zstd-sys]
+opt-level = 3
+
 [profile.release-profiling]
 inherits = "release"
 debug = true

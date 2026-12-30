@@ -1,0 +1,8 @@
+# syntax=docker/dockerfile:1
+# Small image for edge devices; deploy/build/build-edge.sh builds the static program it copies.
+FROM public.ecr.aws/docker/library/alpine:3.25
+COPY openobserve /
+# The GeoIP databases would fill a small disk; they only serve the GeoIP functions.
+ENV ZO_DATA_DIR=/data/ ZO_MMDB_DISABLE_DOWNLOAD=true
+RUN ["/openobserve", "init-dir", "-p", "/data/"]
+CMD ["/openobserve"]
