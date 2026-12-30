@@ -73,6 +73,8 @@ const TEXT: &str = "_all";
 const LEVEL: &str = "_level";
 const SOURCE: &str = "_source";
 const TEXT_INDEX: &str = "_all_fts";
+const COMPRESSION_META_KEY: &str = "lance-encoding:compression";
+const COMPRESSION: &str = "zstd";
 const SHARD: Uuid = Uuid::from_u128(1);
 const MAX_OPEN_FILES: u64 = 1000;
 
@@ -169,11 +171,33 @@ impl LanceStore {
             rows.iter().for_each(|row| ids.add(&row.id));
         }
         let writer = self.writer().await?;
-        let result = writer.put(vec![to_batch(rows)?]).await;
+        let result = writer.put(vec![self.to_batch(rows)?]).await;
         if result.is_err() {
             self.discard(&writer).await;
         }
         result.map(|_| ())
+    }
+
+    fn to_batch(&self, rows: &[Row]) -> Result<RecordBatch> {
+        let columns: Vec<Arc<dyn Array>> = vec![
+            Arc::new(StringArray::from_iter_values(rows.iter().map(|r| &r.id))),
+            Arc::new(Int64Array::from_iter_values(
+                rows.iter().map(|r| r.timestamp),
+            )),
+            // contains_tokens is case sensitive
+            Arc::new(StringArray::from_iter_values(
+                rows.iter().map(|r| r.text.to_lowercase()),
+            )),
+            Arc::new(StringArray::from_iter(
+                rows.iter().map(|r| r.level.as_deref()),
+            )),
+            Arc::new(StringArray::from_iter_values(
+                rows.iter().map(|r| &r.source),
+            )),
+        ];
+        // an older table has other compression settings, and the writer compares those too
+        let schema = Arc::new(Schema::from(self.dataset.schema()));
+        Ok(RecordBatch::try_new(schema, columns)?)
     }
 
     pub async fn count(&self) -> Result<u64> {
@@ -405,7 +429,7 @@ async fn open_table(uri: &str) -> Result<Dataset> {
         .await;
     let mut dataset = match opened {
         Ok(dataset) => dataset,
-        Err(Error::DatasetNotFound { .. }) => create_table(uri).await?,
+        Err(Error::DatasetNotFound { .. }) => create_table(uri, compressed(&schema())).await?,
         Err(e) => return Err(e),
     };
     let indexes = dataset.load_indices().await?;
@@ -438,8 +462,7 @@ async fn open_table(uri: &str) -> Result<Dataset> {
     Ok(dataset)
 }
 
-async fn create_table(uri: &str) -> Result<Dataset> {
-    let schema = schema();
+async fn create_table(uri: &str, schema: Arc<Schema>) -> Result<Dataset> {
     let empty = arrow_array::RecordBatchIterator::new(
         vec![Ok(RecordBatch::new_empty(schema.clone()))],
         schema,
@@ -456,7 +479,8 @@ async fn create_table(uri: &str) -> Result<Dataset> {
 async fn open_writer(dataset: &Dataset) -> Result<Arc<ShardWriter>> {
     let config = ShardWriterConfig::new(SHARD)
         .with_durable_write(true)
-        .with_delete_flushed_wal(true);
+        .with_delete_flushed_wal(true)
+        .with_index_compression(COMPRESSION);
     Ok(Arc::new(dataset.mem_wal_writer(SHARD, config).await?))
 }
 
@@ -475,24 +499,13 @@ fn schema() -> Arc<Schema> {
     ]))
 }
 
-fn to_batch(rows: &[Row]) -> Result<RecordBatch> {
-    let columns: Vec<Arc<dyn Array>> = vec![
-        Arc::new(StringArray::from_iter_values(rows.iter().map(|r| &r.id))),
-        Arc::new(Int64Array::from_iter_values(
-            rows.iter().map(|r| r.timestamp),
-        )),
-        // contains_tokens is case sensitive
-        Arc::new(StringArray::from_iter_values(
-            rows.iter().map(|r| r.text.to_lowercase()),
-        )),
-        Arc::new(StringArray::from_iter(
-            rows.iter().map(|r| r.level.as_deref()),
-        )),
-        Arc::new(StringArray::from_iter_values(
-            rows.iter().map(|r| &r.source),
-        )),
-    ];
-    Ok(RecordBatch::try_new(schema(), columns)?)
+fn compressed(schema: &Schema) -> Arc<Schema> {
+    let fields = schema.fields().iter().map(|field| {
+        let mut metadata = field.metadata().clone();
+        metadata.insert(COMPRESSION_META_KEY.to_string(), COMPRESSION.to_string());
+        field.as_ref().clone().with_metadata(metadata)
+    });
+    Arc::new(Schema::new(fields.collect::<Vec<_>>()))
 }
 
 fn match_all(text: &str) -> FullTextSearchQuery {
@@ -714,6 +727,22 @@ mod tests {
         let store = LanceStore::open(uri).await.unwrap();
         assert_eq!(store.count().await.unwrap(), 6);
         assert_eq!(store.count_matches("same").await.unwrap(), 6);
+    }
+
+    /// Tables from before the compression keep their settings and accept new rows.
+    #[tokio::test]
+    async fn test_an_uncompressed_table_can_still_be_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = dir.path().to_str().unwrap();
+        create_table(uri, schema()).await.unwrap();
+        for i in 0..2 {
+            let store = LanceStore::open(uri).await.unwrap();
+            store.append(&[row(i, "same")]).await.unwrap();
+            assert_eq!(store.count_matches("same").await.unwrap(), i as u64 + 1);
+            let writer = store.writer().await.unwrap();
+            writer.force_freeze_active().await.unwrap();
+            writer.wait_for_flush_drain().await.unwrap();
+        }
     }
 
     /// Files overlap in time, and the newest one has late rows, as edge clusters send them.

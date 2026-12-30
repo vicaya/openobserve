@@ -5990,7 +5990,7 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 [[package]]
 name = "fsst"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow-array 59.3.3",
  "rand 0.9.5",
@@ -7548,7 +7548,7 @@ dependencies = [
 [[package]]
 name = "lance"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arc-swap",
  "arrow 59.3.3",
@@ -7623,7 +7623,7 @@ dependencies = [
 [[package]]
 name = "lance-arrow"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -7647,7 +7647,7 @@ dependencies = [
 [[package]]
 name = "lance-bitpacking"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrayref",
  "crunchy",
@@ -7658,7 +7658,7 @@ dependencies = [
 [[package]]
 name = "lance-core"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -7696,7 +7696,7 @@ dependencies = [
 [[package]]
 name = "lance-datafusion"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow 59.3.3",
  "arrow-array 59.3.3",
@@ -7727,7 +7727,7 @@ dependencies = [
 [[package]]
 name = "lance-datafusion-exec"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow 59.3.3",
  "arrow-array 59.3.3",
@@ -7754,7 +7754,7 @@ dependencies = [
 [[package]]
 name = "lance-derive"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7764,7 +7764,7 @@ dependencies = [
 [[package]]
 name = "lance-encoding"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow-arith 59.3.3",
  "arrow-array 59.3.3",
@@ -7799,7 +7799,7 @@ dependencies = [
 [[package]]
 name = "lance-file"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow-arith 59.3.3",
  "arrow-array 59.3.3",
@@ -7830,7 +7830,7 @@ dependencies = [
 [[package]]
 name = "lance-index"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arc-swap",
  "arrow 59.3.3",
@@ -7902,7 +7902,7 @@ dependencies = [
 [[package]]
 name = "lance-index-core"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",
@@ -7926,7 +7926,7 @@ dependencies = [
 [[package]]
 name = "lance-io"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow 59.3.3",
  "arrow-array 59.3.3",
@@ -7960,7 +7960,7 @@ dependencies = [
 [[package]]
 name = "lance-jsonb"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "byteorder",
  "ethnum",
@@ -7978,7 +7978,7 @@ dependencies = [
 [[package]]
 name = "lance-linalg"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "argminmax",
  "arrow-array 59.3.3",
@@ -7994,7 +7994,7 @@ dependencies = [
 [[package]]
 name = "lance-namespace"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -8023,7 +8023,7 @@ dependencies = [
 [[package]]
 name = "lance-select"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -8038,7 +8038,7 @@ dependencies = [
 [[package]]
 name = "lance-table"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow 59.3.3",
  "arrow-array 59.3.3",
@@ -8078,7 +8078,7 @@ dependencies = [
 [[package]]
 name = "lance-table-runtime"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -8123,7 +8123,7 @@ dependencies = [
 [[package]]
 name = "lance-tokenizer"
 version = "15.0.0"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#79b1d4527752d79c84e380d6d3824f669d7be686"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts#b7026390db0d37cd05da0bf3bf184144a5650646"
 dependencies = [
  "frostem",
  "icu_segmenter",
