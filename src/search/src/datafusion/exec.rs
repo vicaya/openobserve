@@ -298,6 +298,7 @@ pub fn register_builtin_udfs(ctx: &SessionContext) {
     ctx.register_udf(super::udf::fulltext::str_match::STR_MATCH_UDF.clone());
     ctx.register_udf(super::udf::fulltext::str_match::STR_MATCH_IGNORE_CASE_UDF.clone());
     ctx.register_udf(super::udf::fulltext::fuzzy_match::FUZZY_MATCH_UDF.clone());
+    ctx.register_udf(super::udf::fulltext::match_words::MATCH_WORDS_UDF.clone());
     ctx.register_udf(super::udf::regex::regexp::REGEX_MATCH_UDF.clone());
     ctx.register_udf(super::udf::regex::regexp::REGEX_NOT_MATCH_UDF.clone());
     ctx.register_udf(super::udf::regex::regexp::REGEXP_MATCH_TO_FIELDS_UDF.clone());

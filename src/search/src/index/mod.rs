@@ -14,6 +14,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 mod condition;
+mod match_terms;
 mod physical;
 
 use std::{
@@ -25,8 +26,9 @@ pub use condition::Condition;
 pub(crate) use config::meta::inverted_index::{like_contains_term, like_substring};
 use datafusion::{arrow::datatypes::SchemaRef, physical_plan::PhysicalExpr};
 use hashbrown::HashSet;
+pub(crate) use match_terms::{MatchTerm, match_terms};
 use physical::conjunction;
-pub(crate) use physical::like_contains_pattern;
+pub(crate) use physical::create_match_all_expr;
 use tantivy::{
     query::{BooleanQuery, Occur, Query},
     schema::{Field, Schema},

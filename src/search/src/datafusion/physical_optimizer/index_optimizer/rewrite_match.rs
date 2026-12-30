@@ -53,7 +53,7 @@ use crate::datafusion::{
     },
 };
 
-/// Physical optimization rule that rewrites match_all() to LIKE expressions
+/// Physical optimization rule that rewrites match_all() to expressions over the FTS fields
 #[derive(Default, Debug)]
 pub struct RewriteMatchPhysical {
     fields: Vec<(String, DataType)>,
@@ -182,7 +182,7 @@ impl TreeNodeRewriter for ColumnIndexRewriter {
     }
 }
 
-// Rewriter for match_all() to LIKE expressions in physical plans
+// Rewriter for match_all() to expressions over the FTS fields in physical plans
 #[derive(Debug, Clone)]
 pub struct MatchAllRewriter {
     schema: SchemaRef,
@@ -237,34 +237,15 @@ fn rewrite_match_all_physical(
         let item_expr = &args[0];
         let item = extract_string_literal(item_expr)?;
 
-        let mut expr_list = Vec::with_capacity(fields.len());
-        let item = item
-            .trim_start_matches("re:") // regex
-            .trim_start_matches('*') // contains
-            .trim_end_matches('*') // prefix or contains
-            .to_string(); // remove prefix and suffix *
-        let pattern = crate::index::like_contains_pattern(&item);
-
-        for (field, data_type) in fields.iter() {
-            let term = if cfg.common.utf8_view_enabled {
-                Arc::new(Literal::new(ScalarValue::Utf8View(Some(pattern.clone()))))
-            } else if data_type == &DataType::LargeUtf8 {
-                Arc::new(Literal::new(ScalarValue::LargeUtf8(Some(pattern.clone()))))
-            } else {
-                Arc::new(Literal::new(ScalarValue::Utf8(Some(pattern.clone()))))
-            };
-
-            let new_expr = create_like_expr_with_not_null_physical(schema.as_ref(), field, term);
-            expr_list.push(new_expr);
-        }
-
-        if expr_list.is_empty() {
+        if fields.is_empty() {
             return Err(DataFusionError::Internal(
                 infra::errors::ErrorCodes::FullTextSearchFieldNotFound.to_string(),
             ));
         }
 
-        Ok(disjunction(expr_list))
+        let fields = fields.iter().map(|(field, _)| field.as_str());
+        crate::index::create_match_all_expr(schema.as_ref(), fields, &item)
+            .map_err(|e| DataFusionError::External(e.into()))
     } else if name == FUZZY_MATCH_ALL_UDF_NAME {
         if args.len() != 2 {
             return Err(DataFusionError::Internal(format!(
@@ -570,12 +551,11 @@ mod tests {
         let sqls = [(
             "select * from t where match_all('open')",
             vec![
-                "+------------+-------------+-------------+",
-                "| _timestamp | name        | log         |",
-                "+------------+-------------+-------------+",
-                "| 1          | open        | o2          |",
-                "| 3          | openobserve | openobserve |",
-                "+------------+-------------+-------------+",
+                "+------------+------+-----+",
+                "| _timestamp | name | log |",
+                "+------------+------+-----+",
+                "| 1          | open | o2  |",
+                "+------------+------+-----+",
             ],
         )];
 

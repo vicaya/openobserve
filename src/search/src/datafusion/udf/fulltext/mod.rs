@@ -16,4 +16,5 @@
 pub mod fuzzy_match;
 pub mod match_all;
 pub mod match_all_hash;
+pub mod match_words;
 pub mod str_match;

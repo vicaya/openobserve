@@ -34,17 +34,17 @@ use datafusion::{
 use hashbrown::HashSet;
 use tantivy::{
     Term,
-    query::{
-        AllQuery, BooleanQuery, FuzzyTermQuery, Occur, PhrasePrefixQuery, Query, RegexQuery,
-        TermQuery,
-    },
+    query::{AllQuery, BooleanQuery, FuzzyTermQuery, Occur, Query, TermQuery},
     schema::{Field, IndexRecordOption, Schema},
 };
 
-use super::physical::{
-    conjunction, create_like_expr_with_not_null, create_str_match_expr, disjunction,
-    get_physical_column_name, get_physical_value, get_scalar_value, is_physical_column,
-    is_physical_value, like_contains_pattern,
+use super::{
+    match_terms::{MatchTerm, match_terms},
+    physical::{
+        conjunction, create_match_all_expr, create_str_match_expr, disjunction,
+        get_physical_column_name, get_physical_value, get_scalar_value, is_physical_column,
+        is_physical_value,
+    },
 };
 use crate::datafusion::udf::{
     MATCH_FIELD_IGNORE_CASE_UDF_NAME, MATCH_FIELD_UDF_NAME, STR_MATCH_UDF_IGNORE_CASE_NAME,
@@ -253,50 +253,18 @@ impl Condition {
                 if value.is_empty() || value == "*" {
                     Box::new(AllQuery {})
                 } else {
-                    let mut tokens = o2_collect_search_tokens(value);
-                    let contains_search =
-                        tokens.len() == 1 && value.starts_with("*") && value.ends_with("*");
-                    let first_prefix = if value.starts_with("*") && !tokens.is_empty() {
-                        Some(tokens.remove(0))
-                    } else {
-                        None
-                    };
-                    let last_prefix = if value.ends_with("*") {
-                        tokens.pop()
-                    } else {
-                        None
-                    };
-                    let mut terms: Vec<Box<dyn Query>> = tokens
-                        .into_iter()
-                        .map(|value| {
-                            let term = Term::from_field_text(default_field, &value);
-                            Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as _
-                        })
-                        .collect();
-                    if let Some(value) = first_prefix {
-                        terms.push(if contains_search {
-                            Box::new(ContainsQuery::new_case_insensitive(&value, default_field)?)
-                        } else {
-                            let value = format!(".*{value}");
-                            Box::new(RegexQuery::from_pattern(&value, default_field)?)
-                        });
-                    }
-                    if let Some(value) = last_prefix {
-                        terms.push(Box::new(PhrasePrefixQuery::new_with_offset(vec![(
-                            0,
-                            Term::from_field_text(default_field, &value),
-                        )])));
-                    }
-                    if !terms.is_empty() {
-                        if terms.len() > 1 {
-                            Box::new(BooleanQuery::intersection(terms))
-                        } else {
-                            terms.remove(0)
+                    let mut terms = match_terms(value)
+                        .iter()
+                        .map(|term| term.to_tantivy_query(default_field))
+                        .collect::<anyhow::Result<Vec<_>>>()?;
+                    match terms.len() {
+                        0 => {
+                            return Err(anyhow::anyhow!(
+                                "The value of match_all() function can't be empty"
+                            ));
                         }
-                    } else {
-                        return Err(anyhow::anyhow!(
-                            "The value of match_all() function can't be empty"
-                        ));
+                        1 => terms.remove(0),
+                        _ => Box::new(BooleanQuery::intersection(terms)),
                     }
                 }
             }
@@ -359,7 +327,7 @@ impl Condition {
                 fields.insert(field.clone());
             }
             Condition::MatchAll(value) => {
-                if value.len() > 1 && (value.starts_with("*") || value.ends_with("*")) {
+                if match_terms(value).iter().any(MatchTerm::enumerates_terms) {
                     fields.insert(INDEX_FIELD_NAME_FOR_ALL.to_string());
                 }
             }
@@ -442,36 +410,12 @@ impl Condition {
                 )?))
             }
             Condition::MatchAll(value) => {
-                let value = value
-                    .trim_start_matches("re:") // regex
-                    .trim_start_matches('*') // contains
-                    .trim_end_matches('*') // prefix or contains
-                    .to_string();
-                let pattern = like_contains_pattern(&value);
-                let term = if cfg.common.utf8_view_enabled {
-                    Arc::new(Literal::new(ScalarValue::Utf8View(Some(pattern.clone()))))
-                } else {
-                    Arc::new(Literal::new(ScalarValue::Utf8(Some(pattern.clone()))))
-                };
-                let mut expr_list: Vec<Arc<dyn PhysicalExpr>> =
-                    Vec::with_capacity(fts_fields.len());
-                for field in fts_fields.iter() {
-                    let term = if !cfg.common.utf8_view_enabled
-                        && let Some((_idx, schema_field)) = schema.column_with_name(field)
-                        && schema_field.data_type() == &DataType::LargeUtf8
-                    {
-                        Arc::new(Literal::new(ScalarValue::LargeUtf8(Some(pattern.clone()))))
-                    } else {
-                        term.clone()
-                    };
-                    expr_list.push(create_like_expr_with_not_null(field, term, schema));
-                }
-                if expr_list.is_empty() {
+                if fts_fields.is_empty() {
                     return Err(anyhow::anyhow!(
                         "Using match_all() function in a stream that don't have full text search field"
                     )); // already check this in sql.rs
                 }
-                Ok(disjunction(expr_list))
+                create_match_all_expr(schema, fts_fields.iter().map(String::as_str), value)
             }
             Condition::FuzzyMatchAll(value, distance) => {
                 let fuzzy_expr = Arc::new(fuzzy_match::FUZZY_MATCH_UDF.clone());
@@ -994,6 +938,132 @@ mod tests {
         let query = condition.to_tantivy_query(&index.schema(), all).unwrap();
         let searcher = index.reader().unwrap().searcher();
         searcher.search(&query, &tantivy::collector::Count).unwrap()
+    }
+
+    #[test]
+    fn test_match_all_finds_the_same_rows_by_scan_and_by_index() {
+        use arrow::array::{
+            Array, ArrayRef, AsArray, LargeStringArray, StringArray, StringViewArray,
+        };
+        use arrow_schema::{DataType, Field, Schema as ArrowSchema};
+        use config::tantivy::tokenizer::{CollectType, O2_TOKENIZER, o2_tokenizer_build};
+        use tantivy::{
+            collector::DocSetCollector,
+            schema::{TextFieldIndexing, TextOptions},
+        };
+
+        let long = "a".repeat(80);
+        let rows = [
+            (Some("Request to orders timeout 7"), Some("api")),
+            (Some("upstreamErrorCode=7 time-out"), None),
+            (Some("数据 order失败"), Some("orders")),
+            (None, Some("request")),
+            (None, None),
+            (Some("a b c"), Some(long.as_str())),
+        ];
+        // value, rows found by the scan
+        let cases: [(&str, &[u32]); 23] = [
+            ("timeout", &[0]),
+            ("TIMEOUT", &[0]),
+            ("timeou", &[]),
+            ("timeou*", &[0]),
+            ("*imeout", &[0]),
+            ("*meo*", &[0]),
+            ("*meo", &[]),
+            ("order", &[2]),
+            ("orders", &[0, 2]),
+            ("order*", &[0, 2]),
+            ("to orders", &[0]),
+            ("orders to", &[0]),
+            ("timeout api", &[0]),
+            ("timeou api", &[]),
+            ("error", &[1]),
+            ("upstreamerrorcode", &[1]),
+            ("streamError", &[]),
+            ("time-out", &[1]),
+            ("失败", &[2]),
+            ("api", &[0]),
+            ("re:timeout", &[0]),
+            ("b", &[5]),
+            (long.as_str(), &[5]),
+        ];
+
+        let mut builder = tantivy::schema::SchemaBuilder::new();
+        let all = builder.add_text_field(
+            INDEX_FIELD_NAME_FOR_ALL,
+            TextOptions::default().set_indexing_options(
+                TextFieldIndexing::default()
+                    .set_index_option(IndexRecordOption::Basic)
+                    .set_tokenizer(O2_TOKENIZER),
+            ),
+        );
+        let index = tantivy::Index::create_in_ram(builder.build());
+        index
+            .tokenizers()
+            .register(O2_TOKENIZER, o2_tokenizer_build(CollectType::Ingest));
+        let mut writer: tantivy::IndexWriter =
+            index.writer_with_num_threads(1, 15_000_000).unwrap();
+        for (message, service) in rows {
+            let doc = tantivy::doc!(all => message.unwrap_or(""), all => service.unwrap_or(""));
+            writer.add_document(doc).unwrap();
+        }
+        writer.commit().unwrap();
+        let searcher = index.reader().unwrap().searcher();
+
+        let messages = || rows.iter().map(|row| row.0);
+        let services = || rows.iter().map(|row| row.1);
+        let (view, text) = if get_config().common.utf8_view_enabled {
+            let view = |v: Vec<Option<&str>>| Arc::new(StringViewArray::from(v)) as ArrayRef;
+            (view(messages().collect()), view(services().collect()))
+        } else {
+            (
+                Arc::new(LargeStringArray::from_iter(messages())) as ArrayRef,
+                Arc::new(StringArray::from_iter(services())) as ArrayRef,
+            )
+        };
+        let field = |name: &str, data_type: &DataType| Field::new(name, data_type.clone(), true);
+        let schema = Arc::new(ArrowSchema::new(vec![
+            field("message", view.data_type()),
+            field("service", text.data_type()),
+        ]));
+        let batch = arrow::array::RecordBatch::try_new(schema.clone(), vec![view, text]).unwrap();
+        let fts_fields = ["message".to_string(), "service".to_string()];
+        let scan = |condition: &Condition| -> Vec<u32> {
+            let expr = condition.to_physical_expr(&schema, &fts_fields).unwrap();
+            let matches = expr
+                .evaluate(&batch)
+                .unwrap()
+                .into_array(rows.len())
+                .unwrap();
+            let matches = matches.as_boolean();
+            assert_eq!(matches.null_count(), 0);
+            matches
+                .values()
+                .set_indices()
+                .map(|row| row as u32)
+                .collect()
+        };
+
+        for (value, expected) in cases {
+            let condition = Condition::MatchAll(value.to_string());
+            assert_eq!(scan(&condition), expected, "scan {value}");
+            let negated = scan(&Condition::Not(Box::new(condition.clone())));
+            assert_eq!(
+                negated.len() + expected.len(),
+                rows.len(),
+                "scan not {value}"
+            );
+
+            // the index leaves a value without words to the scan
+            let Ok(query) = condition.to_tantivy_query(&index.schema(), Some(all)) else {
+                assert!(super::super::match_terms(value).is_empty(), "index {value}");
+                continue;
+            };
+            let found = searcher.search(&query, &DocSetCollector).unwrap();
+            let mut found: Vec<u32> = found.into_iter().map(|doc| doc.doc_id).collect();
+            found.sort_unstable();
+            assert_eq!(found, expected, "index {value}");
+        }
     }
 
     #[test]

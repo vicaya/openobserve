@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use config::meta::inverted_index::UNKNOWN_NAME;
+use config::{get_config, meta::inverted_index::UNKNOWN_NAME};
 use datafusion::{
     arrow::datatypes::DataType,
     config::ConfigOptions,
@@ -28,7 +28,8 @@ use datafusion::{
     scalar::ScalarValue,
 };
 
-use crate::datafusion::udf::fulltext::str_match;
+use super::match_terms::{MatchTerm, match_terms};
+use crate::datafusion::udf::fulltext::{match_words, str_match};
 
 // TODO: duplication with datafusion/physical_optimizer/utils.rs
 pub(super) fn is_physical_column(expr: &Arc<dyn PhysicalExpr>) -> bool {
@@ -128,7 +129,7 @@ pub(super) fn get_scalar_value(
     })
 }
 
-pub(super) fn create_like_expr_with_not_null(
+fn create_like_expr_with_not_null(
     field: &str,
     term: Arc<dyn PhysicalExpr>,
     schema: &arrow_schema::Schema,
@@ -165,8 +166,86 @@ pub(super) fn create_str_match_expr(
     Ok(udf_expr)
 }
 
+/// Builds the scan filter of `match_all(value)`, which keeps the rows an index search returns.
+pub(crate) fn create_match_all_expr<'a>(
+    schema: &arrow_schema::Schema,
+    fields: impl Iterator<Item = &'a str> + Clone,
+    value: &str,
+) -> Result<Arc<dyn PhysicalExpr>, anyhow::Error> {
+    let terms = match_terms(value);
+    // an index search only checks the phrase when its filter stays in the plan
+    let phrase_matters = !get_config().search.feature_query_remove_filter_with_index;
+    let mut exprs = Vec::with_capacity(terms.len() + 1);
+    if terms.is_empty() || phrase_matters {
+        let phrase = value
+            .trim_start_matches("re:") // regex
+            .trim_start_matches('*') // contains
+            .trim_end_matches('*'); // prefix or contains
+        exprs.push(create_any_field_like_expr(schema, fields.clone(), phrase));
+    } else {
+        // cheap checks that let AND skip the slower word match; ILIKE folds case like the
+        // tokenizer only for ASCII
+        exprs.extend(
+            terms
+                .iter()
+                .map(MatchTerm::text)
+                .filter(|text| text.is_ascii())
+                .map(|text| create_any_field_like_expr(schema, fields.clone(), text)),
+        );
+    }
+    if !terms.is_empty() {
+        exprs.push(create_match_words_expr(schema, fields, value)?);
+    }
+    Ok(left_deep_and(exprs))
+}
+
+// unlike `conjunction`, keeps the word match on the right side of the last AND
+fn left_deep_and(exprs: Vec<Arc<dyn PhysicalExpr>>) -> Arc<dyn PhysicalExpr> {
+    exprs
+        .into_iter()
+        .reduce(|left, right| Arc::new(BinaryExpr::new(left, Operator::And, right)))
+        .unwrap_or_else(|| conjunction(Vec::new()))
+}
+
+fn create_any_field_like_expr<'a>(
+    schema: &arrow_schema::Schema,
+    fields: impl Iterator<Item = &'a str>,
+    text: &str,
+) -> Arc<dyn PhysicalExpr> {
+    let utf8_view = get_config().common.utf8_view_enabled;
+    let pattern = like_contains_pattern(text);
+    let exprs = fields.map(|field| {
+        let data_type = schema.field_with_name(field).map(|field| field.data_type());
+        let pattern = match data_type {
+            _ if utf8_view => ScalarValue::Utf8View(Some(pattern.clone())),
+            Ok(DataType::LargeUtf8) => ScalarValue::LargeUtf8(Some(pattern.clone())),
+            _ => ScalarValue::Utf8(Some(pattern.clone())),
+        };
+        create_like_expr_with_not_null(field, Arc::new(Literal::new(pattern)), schema)
+    });
+    disjunction(exprs.collect())
+}
+
+fn create_match_words_expr<'a>(
+    schema: &arrow_schema::Schema,
+    fields: impl Iterator<Item = &'a str>,
+    value: &str,
+) -> Result<Arc<dyn PhysicalExpr>, anyhow::Error> {
+    let value = ScalarValue::Utf8(Some(value.to_string()));
+    let mut args: Vec<Arc<dyn PhysicalExpr>> = vec![Arc::new(Literal::new(value))];
+    for field in fields {
+        args.push(Arc::new(Column::new(field, schema.index_of(field)?)));
+    }
+    Ok(Arc::new(ScalarFunctionExpr::try_new(
+        Arc::new(match_words::MATCH_WORDS_UDF.clone()),
+        args,
+        schema,
+        Arc::new(ConfigOptions::default()),
+    )?))
+}
+
 /// Builds a `%term%` LIKE pattern matching `term` literally: `%`, `_` and `\` are escaped.
-pub(crate) fn like_contains_pattern(term: &str) -> String {
+fn like_contains_pattern(term: &str) -> String {
     let mut pattern = String::with_capacity(term.len() + 2);
     pattern.push('%');
     for c in term.chars() {

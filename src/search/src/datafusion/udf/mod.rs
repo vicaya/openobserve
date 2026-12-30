@@ -37,6 +37,8 @@ pub const MATCH_FIELD_UDF_NAME: &str = "match_field";
 pub const MATCH_FIELD_IGNORE_CASE_UDF_NAME: &str = "match_field_ignore_case";
 /// The name of the fuzzy_match UDF given to DataFusion.
 pub const FUZZY_MATCH_UDF_NAME: &str = "fuzzy_match";
+/// The name of the match_words UDF, which match_all adds to scans
+pub const MATCH_WORDS_UDF_NAME: &str = "match_words";
 /// The name of the regex_match UDF given to DataFusion.
 pub const REGEX_MATCH_UDF_NAME: &str = "re_match";
 /// The name of the not_regex_match UDF given to DataFusion.
