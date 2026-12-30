@@ -28,7 +28,7 @@ pub struct Config {
     /// How much may be only in memory and the log before it is written to files.
     pub memory_limit: usize,
     pub flush_interval: Duration,
-    /// None for 80% of the space that is free or used by this server when it starts.
+    /// None for most of the space that is free at the first start.
     pub max_disk: Option<u64>,
     pub max_age: Option<Duration>,
 }
@@ -66,5 +66,22 @@ impl Config {
             max_disk: (max_disk > 0).then_some(max_disk * MB),
             max_age: (days > 0).then_some(Duration::from_secs(days * 86_400)),
         })
+    }
+}
+
+#[cfg(test)]
+impl Config {
+    pub fn for_test(dir: &std::path::Path) -> Self {
+        Self {
+            addr: String::new(),
+            data_dir: dir.to_path_buf(),
+            user: "u".into(),
+            password: "p".into(),
+            sync_delay: Duration::ZERO,
+            memory_limit: 16 << 20,
+            flush_interval: Duration::from_secs(600),
+            max_disk: None,
+            max_age: None,
+        }
     }
 }

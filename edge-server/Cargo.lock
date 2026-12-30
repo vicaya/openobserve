@@ -899,6 +899,7 @@ dependencies = [
  "snap",
  "tempfile",
  "tokio",
+ "tower",
  "tower-http",
  "uuid",
  "zstd 0.13.6",

@@ -23,17 +23,7 @@ use crate::{promql, promql::Output, search::Search};
 const T0: i64 = 1_700_000_000_000_000;
 
 fn config(dir: &Path) -> Config {
-    Config {
-        addr: String::new(),
-        data_dir: dir.to_path_buf(),
-        user: "u".into(),
-        password: "p".into(),
-        sync_delay: Duration::ZERO,
-        memory_limit: 16 << 20,
-        flush_interval: Duration::from_secs(600),
-        max_disk: None,
-        max_age: None,
-    }
+    Config::for_test(dir)
 }
 
 async fn write(engine: &Engine, records: Value) {
@@ -293,4 +283,12 @@ async fn the_oldest_records_make_room() {
             .copied()
             .eq(20_000 - found.len() as i64..20_000)
     );
+}
+
+#[test]
+fn a_full_disk_does_not_lower_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(default_max_disk(dir.path(), 1000).unwrap(), 800);
+    assert_eq!(default_max_disk(dir.path(), 0).unwrap(), 800);
+    assert!(default_max_disk(dir.path(), 10_000).unwrap() >= 8000);
 }

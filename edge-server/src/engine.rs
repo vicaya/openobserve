@@ -183,6 +183,24 @@ fn dir_size(dir: &Path) -> io::Result<u64> {
     Ok(size)
 }
 
+/// Most of the space that is free or already used by this server. The largest value so far is
+/// kept in a file: if the disk is full for a while, a restart must not delete records.
+fn default_max_disk(dir: &Path, free: u64) -> io::Result<u64> {
+    let path = dir.join("max_disk");
+    let known = fs::read_to_string(&path).ok();
+    let known = known
+        .and_then(|known| known.trim().parse().ok())
+        .unwrap_or(0);
+    let max = (free + dir_size(dir)?) / 5 * 4;
+    if max <= known {
+        return Ok(known);
+    }
+    if let Err(error) = fs::write(&path, max.to_string()) {
+        eprintln!("The disk limit cannot be saved: {error}");
+    }
+    Ok(max)
+}
+
 fn subdirs(dir: &Path) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
@@ -238,9 +256,10 @@ impl Engine {
         let lock = File::create(dir.join("lock"))?;
         lock.try_lock()
             .map_err(|e| io::Error::other(format!("Another server uses this directory: {e}")))?;
-        let available = free_space(dir)? + dir_size(dir)?;
-        let max_disk = config.max_disk.unwrap_or(available / 5 * 4);
-        let max_disk = max_disk.min(available / 10 * 9);
+        let max_disk = match config.max_disk {
+            Some(max) => max,
+            None => default_max_disk(dir, free_space(dir)?)?,
+        };
 
         let (sender, receiver) = mpsc::channel();
         let mut engine = Self {

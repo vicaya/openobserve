@@ -90,7 +90,6 @@ pub fn router(engine: Arc<Engine>, config: Config) -> Router {
         config: Arc::new(config),
     };
     let prometheus = Router::new()
-        .route("/write", post(write_metrics))
         .route("/query", get(query).post(query_form))
         .route("/query_range", get(query_range).post(query_range_form))
         .route("/labels", get(labels))
@@ -105,6 +104,8 @@ pub fn router(engine: Arc<Engine>, config: Config) -> Router {
         .route("/{org}/{stream}/_multi", post(write_logs))
         .nest("/{org}/prometheus/api/v1", prometheus)
         .layer(RequestDecompressionLayer::new())
+        // not below the layer above, which refuses the snappy that remote write announces
+        .route("/{org}/prometheus/api/v1/write", post(write_metrics))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), require_login));
     Router::new()
@@ -226,6 +227,12 @@ async fn asset(uri: Uri) -> Response {
         false => "no-cache",
     };
     let headers = [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, cache)];
+    if path == "index.html" {
+        // works below any path that a proxy adds
+        let page = String::from_utf8_lossy(&file.data);
+        let page = page.replace("<base href=\"/\" />", "<base href=\"./\" />");
+        return (headers, page).into_response();
+    }
     (headers, Body::from(file.data)).into_response()
 }
 
@@ -625,4 +632,47 @@ async fn metadata(State(app): State<App>, Path(org): Path<String>) -> Json<Value
             )
         });
     success(descriptions.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn takes_requests_with_the_headers_of_vector() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::for_test(dir.path());
+        let engine = Engine::open(config.clone()).await.unwrap();
+        let router = router(engine.clone(), config);
+        let send = async |uri: &str, encoding: Option<&str>, body: Vec<u8>| {
+            let mut request = axum::http::Request::post(uri).header(
+                header::AUTHORIZATION,
+                format!("Basic {}", BASE64_STANDARD.encode("u:p")),
+            );
+            if let Some(encoding) = encoding {
+                request = request.header(header::CONTENT_ENCODING, encoding);
+            }
+            let request = request.body(Body::from(body)).unwrap();
+            router.clone().oneshot(request).await.unwrap().status()
+        };
+        let chunk = metrics::Chunk::for_test("m", [(now(), 1.0)].into_iter());
+        let body = metrics::encode_for_test(&chunk);
+        let uri = "/api/o/prometheus/api/v1/write";
+        assert_eq!(
+            send(uri, Some("snappy"), body).await,
+            StatusCode::NO_CONTENT
+        );
+        assert!(engine.metrics("o").is_some());
+
+        let body = br#"[{"n":1}]"#.to_vec();
+        let packed = zstd::encode_all(&body[..], 1).unwrap();
+        for (encoding, body) in [(None, body), (Some("zstd"), packed)] {
+            assert_eq!(send("/api/o/s/_json", encoding, body).await, StatusCode::OK);
+        }
+        let logs = engine.log_stream("o", "s").unwrap();
+        let records = Search::new(&logs, "", 0, i64::MAX).records(0, 10).await;
+        assert_eq!(records.unwrap().len(), 2);
+    }
 }
