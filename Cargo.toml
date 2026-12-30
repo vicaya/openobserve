@@ -41,6 +41,7 @@ cloud = [
     "openobserve-jobs/cloud",
 ]
 lance = ["openobserve-core/lance"]
+minimal-ui = ["web/minimal-ui"]
 mimalloc = ["dep:mimalloc"]
 jemalloc = ["dep:tikv-jemallocator"]
 cpu-profiling = [

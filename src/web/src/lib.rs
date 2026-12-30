@@ -32,7 +32,8 @@ mod ui;
 pub use ui::ui_routes;
 
 #[derive(RustEmbed)]
-#[folder = "../../web/dist/"]
+#[cfg_attr(not(feature = "minimal-ui"), folder = "../../web/dist/")]
+#[cfg_attr(feature = "minimal-ui", folder = "../../web-minimal/dist/")]
 #[allow_missing = true]
 #[gzip = false]
 #[br = false]

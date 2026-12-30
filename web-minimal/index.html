@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <base href="/" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenObserve</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="assets/STYLE" />
+  </head>
+  <body>
+    <p id="loading" class="center">Loading…</p>
+    <noscript>This page needs JavaScript and WebAssembly.</noscript>
+    <script type="module">
+      import init from "./assets/SCRIPT";
+      init({ module_or_path: new URL("assets/WASM", document.baseURI) }).catch((error) => {
+        document.getElementById("loading").textContent = "The page could not start: " + error;
+      });
+    </script>
+  </body>
+</html>

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# embeds the small UI from web-minimal/ in place of the full one from web/
+minimal-ui = []
+
 [dependencies]
 axum.workspace = true
 mime_guess.workspace = true

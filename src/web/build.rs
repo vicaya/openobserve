@@ -19,16 +19,17 @@ fn main() {
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
     println!("cargo:rerun-if-changed={manifest_dir}/src/lib.rs");
 
-    // Read the embed folder from the `#[folder = "..."]` attribute in lib.rs
+    // Read the embed folder from the `folder = "..."` attributes in lib.rs
     // instead of hardcoding it: e2e workflows rewrite that attribute to a
     // path outside the repo, and this keeps the tracking in sync.
     let lib = fs::read_to_string(format!("{manifest_dir}/src/lib.rs"))
         .expect("failed to read src/lib.rs");
+    let minimal = std::env::var_os("CARGO_FEATURE_MINIMAL_UI").is_some();
     let folder = lib
-        .split("#[folder = \"")
-        .nth(1)
+        .split(", folder = \"")
+        .nth(if minimal { 2 } else { 1 })
         .and_then(|rest| rest.split('"').next())
-        .expect("no #[folder = \"...\"] attribute found in src/lib.rs");
+        .expect("no folder = \"...\" attribute found in src/lib.rs");
     let dist = Path::new(manifest_dir).join(folder);
 
     // The RustEmbed derive has no file tracking of its own, so without this
