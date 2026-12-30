@@ -6013,7 +6013,7 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 [[package]]
 name = "fsst"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow-array 59.3.3",
  "rand 0.9.5",
@@ -7572,7 +7572,7 @@ dependencies = [
 [[package]]
 name = "lance"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arc-swap",
  "arrow 59.3.3",
@@ -7650,7 +7650,7 @@ dependencies = [
 [[package]]
 name = "lance-arrow"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -7676,7 +7676,7 @@ dependencies = [
 [[package]]
 name = "lance-bitpacking"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrayref",
  "crunchy",
@@ -7686,7 +7686,7 @@ dependencies = [
 [[package]]
 name = "lance-core"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -7726,7 +7726,7 @@ dependencies = [
 [[package]]
 name = "lance-datafusion"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arc-swap",
  "arrow 59.3.3",
@@ -7759,7 +7759,7 @@ dependencies = [
 [[package]]
 name = "lance-datafusion-exec"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow 59.3.3",
  "arrow-array 59.3.3",
@@ -7789,7 +7789,7 @@ dependencies = [
 [[package]]
 name = "lance-derive"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7799,7 +7799,7 @@ dependencies = [
 [[package]]
 name = "lance-encoding"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow-arith 59.3.3",
  "arrow-array 59.3.3",
@@ -7834,7 +7834,7 @@ dependencies = [
 [[package]]
 name = "lance-file"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow-arith 59.3.3",
  "arrow-array 59.3.3",
@@ -7866,7 +7866,7 @@ dependencies = [
 [[package]]
 name = "lance-index"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arc-swap",
  "arrow 59.3.3",
@@ -7940,7 +7940,7 @@ dependencies = [
 [[package]]
 name = "lance-index-core"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",
@@ -7966,7 +7966,7 @@ dependencies = [
 [[package]]
 name = "lance-index-utils"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "lance-index-core",
  "lance-select",
@@ -7975,7 +7975,7 @@ dependencies = [
 [[package]]
 name = "lance-io"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow 59.3.3",
  "arrow-array 59.3.3",
@@ -8014,7 +8014,7 @@ dependencies = [
 [[package]]
 name = "lance-jsonb"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "byteorder",
  "ethnum",
@@ -8032,7 +8032,7 @@ dependencies = [
 [[package]]
 name = "lance-linalg"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "argminmax",
  "arrow-array 59.3.3",
@@ -8049,7 +8049,7 @@ dependencies = [
 [[package]]
 name = "lance-namespace"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -8079,7 +8079,7 @@ dependencies = [
 [[package]]
 name = "lance-select"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -8094,7 +8094,7 @@ dependencies = [
 [[package]]
 name = "lance-table"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow 59.3.3",
  "arrow-array 59.3.3",
@@ -8135,7 +8135,7 @@ dependencies = [
 [[package]]
 name = "lance-table-runtime"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -8181,7 +8181,7 @@ dependencies = [
 [[package]]
 name = "lance-tokenizer"
 version = "17.0.0-beta.7"
-source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#5fe7d39b8a81ebe4b7758ebf8629c452e7682b77"
+source = "git+https://github.com/vicaya/lance?branch=claude%2Fmemwal-counts-v17#ed733a187966bba751787bf19a5866a8562f19da"
 dependencies = [
  "frostem",
  "icu_properties",
