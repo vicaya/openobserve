@@ -36,6 +36,7 @@ use crate::{
     files::{Batches, Files},
     index,
     remote::Remote,
+    summary::Summary,
     words::Term,
 };
 
@@ -53,6 +54,9 @@ pub struct Info {
     pub raw: u64,
     pub bytes: u64,
     pub index_bytes: u64,
+    /// The size of the summary. Segments of older versions have none.
+    #[serde(default)]
+    pub summary_bytes: u64,
 }
 
 pub struct Segment {
@@ -62,6 +66,7 @@ pub struct Segment {
     files: Files,
     is_obsolete: AtomicBool,
     is_local: AtomicBool,
+    has_summary: AtomicBool,
     /// Whether the manifest on S3 has it too.
     is_uploaded: AtomicBool,
 }
@@ -71,6 +76,7 @@ impl Drop for Segment {
         // the last reader is gone
         if self.is_obsolete.load(Ordering::Relaxed) {
             self.files.delete(&self.name);
+            self.files.delete_summary(&self.name);
         }
     }
 }
@@ -81,18 +87,45 @@ impl Segment {
     }
 
     pub async fn read(&self, columns: Option<&[&str]>, rows: Option<&[u32]>) -> Result<Batches> {
-        self.files.read(&self.name, columns, rows).await
+        let size = Some(self.info.bytes);
+        self.files.read(&self.name, size, columns, rows).await
     }
 
-    pub async fn search_index(&self, terms: &[&Term]) -> Result<RoaringBitmap> {
-        index::search(&self.files, &self.name, terms).await
+    pub async fn search_index(&self, terms: &[&Term], first: &[String]) -> Result<RoaringBitmap> {
+        let size = self.info.index_bytes;
+        index::search(&self.files, &self.name, size, terms, first).await
+    }
+
+    /// Also says whether the segment may have all of the words. A search works without it too.
+    pub async fn summary(&self, words: Vec<String>) -> Option<(Summary, bool)> {
+        if self.info.summary_bytes == 0 {
+            return None;
+        }
+        let found = self.files.read_summary(&self.name, words).await;
+        if let Err(error) = &found {
+            eprintln!("A summary cannot be read: {error}");
+        }
+        let has_summary = self.files.has_summary(&self.name);
+        self.has_summary.store(has_summary, Ordering::Relaxed);
+        found.ok()
+    }
+
+    pub fn add_summary(&mut self, summary: &Summary, words: &[u32]) -> Result<()> {
+        let content = summary.encode(words)?;
+        self.info.summary_bytes = self.files.write_summary(&self.name, &content)?;
+        self.has_summary = AtomicBool::new(true);
+        Ok(())
     }
 
     /// The bytes on the local disk.
     pub fn local_bytes(&self) -> u64 {
-        match self.is_local() {
-            true => self.info.bytes + self.info.index_bytes,
+        let summary = match self.has_summary.load(Ordering::Relaxed) {
+            true => self.info.summary_bytes,
             false => 0,
+        };
+        match self.is_local() {
+            true => self.info.bytes + self.info.index_bytes + summary,
+            false => summary,
         }
     }
 
@@ -104,7 +137,14 @@ impl Segment {
         self.is_uploaded.load(Ordering::Relaxed)
     }
 
-    /// Deletes the local files. From then on reads go to S3.
+    /// Deletes the summary too. It comes back with the next search.
+    pub fn evict_summary(&self) {
+        assert!(self.is_uploaded());
+        self.has_summary.store(false, Ordering::Relaxed);
+        self.files.delete_summary(&self.name);
+    }
+
+    /// Deletes the local files apart from the summary. From then on reads go to S3.
     pub fn evict(&self) {
         assert!(self.is_uploaded());
         self.is_local.store(false, Ordering::Relaxed);
@@ -172,13 +212,15 @@ impl Table {
                     files: files.clone(),
                     is_obsolete: AtomicBool::new(false),
                     is_local: AtomicBool::new(is_local),
+                    has_summary: AtomicBool::new(files.has_summary(&file.path)),
                     is_uploaded: AtomicBool::new(!is_local),
                 }));
             }
         }
+        let names: Vec<&str> = segments.iter().map(|segment| &*segment.name).collect();
         let local = segments.iter().filter(|segment| segment.is_local());
-        let names: Vec<&str> = local.map(|segment| &*segment.name).collect();
-        files.delete_unused(&names)?;
+        let local: Vec<&str> = local.map(|segment| &*segment.name).collect();
+        files.delete_unused(&names, &local)?;
         Ok(Self {
             files,
             segments: RwLock::new(Arc::new(segments)),
@@ -223,7 +265,9 @@ impl Table {
 
     pub fn bytes(&self) -> u64 {
         let segments = self.segments();
-        let sizes = segments.iter().map(|s| s.info.bytes + s.info.index_bytes);
+        let sizes = segments
+            .iter()
+            .map(|s| s.info.bytes + s.info.index_bytes + s.info.summary_bytes);
         sizes.sum()
     }
 
@@ -245,6 +289,7 @@ impl Table {
                 files: self.files.clone(),
                 is_obsolete: AtomicBool::new(true),
                 is_local: AtomicBool::new(true),
+                has_summary: AtomicBool::new(false),
                 is_uploaded: AtomicBool::new(false),
             }),
             Err(error) => {
@@ -360,10 +405,9 @@ impl Table {
             if uploads.segments.contains(&segment.name) || segment.is_uploaded() {
                 continue;
             }
-            let is_indexed = segment.is_indexed();
-            self.files.upload(to, &segment.name, is_indexed).await?;
+            self.files.upload(to, &segment.name).await?;
             uploads.segments.insert(segment.name.clone());
-            sent += segment.info.bytes + segment.info.index_bytes;
+            sent += segment.local_bytes();
             if last_commit.elapsed() > Duration::from_secs(60) {
                 self.commit_uploads(to, uploads).await?;
                 last_commit = Instant::now();
@@ -389,8 +433,7 @@ impl Table {
         for name in to.segments().await? {
             let is_known = self.segments().iter().any(|s| s.name == name);
             if !listed.contains(&name) && !is_known {
-                to.delete("data", &name).await?;
-                to.delete("text", &name).await?;
+                to.delete_segment(&name).await?;
             }
         }
         Ok(Uploads {
@@ -441,8 +484,7 @@ impl Table {
         let is_unused = |name: &&String| !segments.iter().any(|s| s.name == **name);
         let unused: Vec<String> = uploads.segments.iter().filter(is_unused).cloned().collect();
         for name in unused.iter().filter(|name| !uploads.listed.contains(*name)) {
-            to.delete("data", name).await?;
-            to.delete("text", name).await?;
+            to.delete_segment(name).await?;
             uploads.segments.remove(name);
         }
         Ok(())

@@ -57,6 +57,58 @@ pub(super) async fn search(engine: &Engine, text: &str) -> Vec<Map<String, Value
     records
 }
 
+type Counted = Vec<BTreeMap<(i64, String), u64>>;
+type Found = (Vec<Map<String, Value>>, Counted);
+
+/// The results and counts of all searches. In several threads, since it takes long.
+pub(super) fn search_all(engine: &Engine, texts: &[&str]) -> Vec<Found> {
+    let handle = tokio::runtime::Handle::current();
+    std::thread::scope(|scope| {
+        let start = |text| {
+            let handle = handle.clone();
+            scope.spawn(move || {
+                handle.block_on(async { (search(engine, text).await, counts(engine, text).await) })
+            })
+        };
+        let mut found = vec![];
+        for texts in texts.chunks(4) {
+            let threads: Vec<_> = texts.iter().map(|text| start(*text)).collect();
+            found.extend(threads.into_iter().map(|thread| thread.join().unwrap()));
+        }
+        found
+    })
+}
+
+/// Counts by several times and fields, also of only a part of the time.
+pub(super) async fn counts(engine: &Engine, text: &str) -> Counted {
+    const MINUTE: i64 = 60_000_000;
+    let has_field = text.contains(['=', '<']);
+    if !has_field && !["", "timeout"].contains(&text) {
+        // takes too long for all
+        return vec![];
+    }
+    let logs = engine.log_stream("o", "s").unwrap();
+    let mut found = vec![];
+    for (start, end) in [(T0, T0 + (1 << 40)), (T0 + 34_567_890, T0 + 321_987_654)] {
+        let search = Search::new(&logs, text, start, end);
+        for step in [None, Some(MINUTE), Some(60 * MINUTE), Some(7_000_000)] {
+            for by in [
+                None,
+                Some("level"),
+                Some("code"),
+                Some("n"),
+                Some("missing"),
+            ] {
+                let counts = search.count(step, by).await.unwrap();
+                let counts = counts.into_iter();
+                let counts = counts.map(|((time, value), n)| ((time, format!("{value:?}")), n));
+                found.push(counts.collect());
+            }
+        }
+    }
+    found
+}
+
 pub(super) fn numbers(records: &[Map<String, Value>]) -> Vec<i64> {
     let mut numbers: Vec<i64> = records.iter().map(|r| r["n"].as_i64().unwrap()).collect();
     numbers.sort_unstable();
@@ -87,7 +139,7 @@ pub(super) fn log(n: i64) -> Value {
     let word = |k: i64| words[((n * 7919 + k * 31) % 6) as usize];
     let message = format!("{} {} request {n} took {}ms", word(0), word(n % 5), n % 977);
     let mut record = json!({
-        "_timestamp": T0 + n * 1000 + (n * 7) % 13, "n": n, "message": message,
+        "_timestamp": T0 + n * 20_000 + (n * 7) % 13, "n": n, "message": message,
         "level": levels[(n % 3) as usize], "code": n % 700,
     });
     if n % 10 == 0 {
@@ -180,6 +232,39 @@ fn copy_dir(from: &Path, to: &Path) {
     assert!(status.unwrap().success());
 }
 
+#[tokio::test]
+async fn counts_by_fields_that_some_segments_lack() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(config(dir.path())).await.unwrap();
+    let record = |n: i64| json!({ "_timestamp": T0 + n, "message": "a timeout" });
+    write(&engine, (0..20).map(record).collect()).await;
+    engine.flush(&mut None).await.unwrap();
+    write(&engine, json!([log(5000)])).await;
+    engine.flush(&mut None).await.unwrap();
+    let logs = engine.log_stream("o", "s").unwrap();
+    for has_summary in [true, false] {
+        for (text, expected) in [
+            ("", 21),
+            ("timeout", 20),
+            ("-level=warn", 20),
+            ("level!=x", 21),
+        ] {
+            let search = Search::new(&logs, text, T0, T0 + (1 << 40));
+            for by in [None, Some("x"), Some("level")] {
+                let counts = search.count(None, by).await.unwrap();
+                assert_eq!(
+                    counts.values().sum::<u64>(),
+                    expected,
+                    "{text} {has_summary}"
+                );
+            }
+        }
+        if has_summary {
+            fs::remove_dir_all(dir.path().join("logs/o/s/meta")).unwrap();
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_finds_the_same_everywhere() {
     const ROWS: i64 = 24_000;
@@ -211,21 +296,16 @@ async fn a_search_finds_the_same_everywhere() {
     for start in (0..ROWS).step_by(500) {
         write(&engine, (start..start + 500).map(log).collect()).await;
     }
-    let mut expected = vec![];
-    for text in searches {
-        expected.push(search(&engine, text).await);
-    }
-    assert_eq!(expected[0].len() as i64, ROWS);
-    assert!(expected[1].len() > 1000 && expected[19].is_empty());
+    let expected = search_all(&engine, &searches);
+    assert_eq!(expected[0].0.len() as i64, ROWS);
+    assert!(expected[1].0.len() > 1000 && expected[19].0.is_empty());
 
     engine.flush(&mut None).await.unwrap();
     let logs = engine.log_stream("o", "s").unwrap();
     assert!(logs.table.segments()[0].is_indexed());
-    for (text, expected) in searches.iter().zip(&expected) {
-        assert!(
-            search(&engine, text).await == *expected,
-            "{text} after the flush"
-        );
+    let found = search_all(&engine, &searches);
+    for ((text, expected), found) in searches.iter().zip(&expected).zip(&found) {
+        assert!(found == expected, "{text}");
     }
 
     let dir = tempfile::tempdir().unwrap();
@@ -251,11 +331,16 @@ async fn a_search_finds_the_same_everywhere() {
             .count(),
         segments.len()
     );
-    for (text, expected) in searches.iter().zip(&expected) {
-        assert!(
-            search(&engine, text).await == *expected,
-            "{text} after merging"
-        );
+    let found = search_all(&engine, &searches);
+    for ((text, expected), found) in searches.iter().zip(&expected).zip(&found) {
+        assert!(found == expected, "{text}");
+    }
+
+    // segments of older versions have no summary
+    fs::remove_dir_all(dir.path().join("logs/o/s/meta")).unwrap();
+    let found = search_all(&engine, &searches);
+    for ((text, expected), found) in searches.iter().zip(&expected).zip(&found) {
+        assert!(found == expected, "{text} without a summary");
     }
 }
 

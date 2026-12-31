@@ -22,8 +22,12 @@ use std::{
     sync::Arc,
 };
 
-use arrow_array::{Int64Array, RecordBatch, cast::AsArray};
-use futures::TryStreamExt;
+use arrow_array::RecordBatch;
+use futures::{
+    FutureExt, StreamExt, TryStreamExt,
+    future::{BoxFuture, try_join_all},
+    stream,
+};
 use lance_core::Result;
 use serde_json::{Map, Value};
 
@@ -31,9 +35,13 @@ use crate::{
     index,
     logs::{Logs, Snapshot},
     record::{Cell, Chunk, Fields, OVERFLOW, Reader, TEXT_FIELDS, TIME, to_batch},
+    summary::{GROUP, Summary},
     table::Segment,
     words::{self, Term},
 };
+
+/// How many segments are read at once if some are on S3, where each request takes long.
+const REMOTE_READS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Operator {
@@ -179,23 +187,63 @@ impl Condition {
                 let texts: Vec<Cow<str>> = reader.texts(row).collect();
                 words::match_all(terms, texts.iter().map(Cow::as_ref)) != *exclude
             }
-            Self::Field {
-                name,
-                operator,
-                value,
-                exclude,
-            } => match reader
-                .get(name, row)
-                .map(|cell| compare(&cell, *operator, value))
-            {
-                Some(Some(holds)) => holds != *exclude,
-                Some(None) => false,
-                // a missing value differs from any, but is not greater or less
-                None => matches!(
-                    (operator, exclude),
-                    (Operator::NotEqual, false) | (Operator::Equal, true)
-                ),
-            },
+            Self::Field { name, .. } => self.holds(reader.get(name, row).as_ref()),
+        }
+    }
+
+    /// Whether the condition holds for this value of its field.
+    fn holds(&self, cell: Option<&Cell>) -> bool {
+        let Self::Field {
+            operator,
+            value,
+            exclude,
+            ..
+        } = self
+        else {
+            return true;
+        };
+        match cell.map(|cell| compare(cell, *operator, value)) {
+            Some(Some(holds)) => holds != *exclude,
+            Some(None) => false,
+            // a missing value differs from any, but is not greater or less
+            None => matches!(
+                (operator, exclude),
+                (Operator::NotEqual, false) | (Operator::Equal, true)
+            ),
+        }
+    }
+
+    fn field(&self) -> Option<&str> {
+        match self {
+            Self::Words { .. } => None,
+            Self::Field { name, .. } => Some(name),
+        }
+    }
+
+    /// Whether a record of this group can match, as far as its smallest and largest number say.
+    fn may_match(&self, summary: &Summary, group: usize) -> bool {
+        let Self::Field {
+            name,
+            operator,
+            value,
+            exclude: false,
+        } = self
+        else {
+            return true;
+        };
+        let (Some(range), Ok(value)) = (summary.range(name, group), value.parse::<f64>()) else {
+            return true;
+        };
+        let Some((min, max)) = range else {
+            return self.holds(None);
+        };
+        match operator {
+            Operator::Equal => min <= value && value <= max,
+            Operator::Less => min < value,
+            Operator::LessEqual => min <= value,
+            Operator::Greater => max > value,
+            Operator::GreaterEqual => max >= value,
+            Operator::NotEqual => true,
         }
     }
 
@@ -228,19 +276,10 @@ enum Source {
 }
 
 impl Source {
-    async fn times(&self) -> Result<Vec<i64>> {
+    fn is_local(&self) -> bool {
         match self {
-            Self::Memory { rows, .. } => {
-                Ok(rows.iter().map(|(chunk, row)| chunk.rows[*row].0).collect())
-            }
-            Self::Segment(_) => {
-                let batches = self.read(Some(&[TIME]), None).await?;
-                let times = batches.iter().filter_map(|batch| {
-                    let times: &Int64Array = batch.column_by_name(TIME)?.as_primitive_opt()?;
-                    Some(times.values().iter().copied())
-                });
-                Ok(times.flatten().collect())
-            }
+            Self::Memory { .. } => true,
+            Self::Segment(segment) => segment.is_local(),
         }
     }
 
@@ -270,6 +309,28 @@ impl Source {
         }
     }
 }
+
+/// Neighbouring rows, and the first and last time of their group.
+struct Group {
+    first: i64,
+    last: i64,
+    rows: Vec<u32>,
+}
+
+/// What is left to read of a source: the rows that may match, and the conditions that still have
+/// to be checked.
+#[derive(Default)]
+struct Plan<'a> {
+    groups: Vec<Group>,
+    conditions: Vec<&'a Condition>,
+}
+
+/// Whether records of this time or before are not wanted any more.
+fn is_enough(best: &[Place], wanted: usize, time: i64) -> bool {
+    best.len() >= wanted && best.last().is_none_or(|place| place.0 > time)
+}
+
+type Counts = BTreeMap<(i64, Option<String>), u64>;
 
 /// A search with a fixed time range, whose end is not included.
 pub struct Search {
@@ -310,31 +371,91 @@ impl Search {
         }
     }
 
-    /// The rows in the time range that may match, and the conditions that still have to be
-    /// checked.
-    async fn candidates(&self, source: &Source) -> Result<(Vec<(i64, u32)>, Vec<&Condition>)> {
+    /// The terms that the index can look up.
+    fn indexed_terms(&self) -> Vec<&Term> {
+        let terms = self.conditions.iter().filter_map(|c| c.indexed_terms());
+        terms.flatten().collect()
+    }
+
+    /// The summary of a segment, and whether any of its records can match.
+    async fn summary(&self, source: &Source) -> Result<(Option<Summary>, bool)> {
+        let Source::Segment(segment) = source else {
+            return Ok((None, true));
+        };
+        let words = self
+            .indexed_terms()
+            .into_iter()
+            .filter_map(|term| match term {
+                Term::Whole(word) => Some(word.clone()),
+                _ => None,
+            });
+        let Some((summary, has_words)) = segment.summary(words.collect()).await else {
+            return Ok((None, true));
+        };
+        let can_hold = |condition: &Condition| {
+            let values = condition.field().and_then(|name| summary.values(name));
+            values.is_none_or(|values| values.iter().any(|value| condition.holds(value.as_ref())))
+        };
+        let can_match = has_words && self.conditions.iter().all(can_hold);
+        Ok((Some(summary), can_match))
+    }
+
+    async fn plan(&self, source: &Source) -> Result<Plan<'_>> {
+        match self.summary(source).await? {
+            (_, false) => Ok(Plan::default()),
+            (summary, true) => self.plan_with(source, summary).await,
+        }
+    }
+
+    async fn plan_with(&self, source: &Source, summary: Option<Summary>) -> Result<Plan<'_>> {
         let mut conditions: Vec<&Condition> = self.conditions.iter().collect();
+        let segment = match source {
+            Source::Memory { rows, .. } => {
+                let times = || rows.iter().map(|(chunk, row)| chunk.rows[*row].0);
+                let groups = times().min().zip(times().max()).map(|(first, last)| Group {
+                    first,
+                    last,
+                    rows: (0..rows.len() as u32).collect(),
+                });
+                return Ok(Plan {
+                    groups: groups.into_iter().collect(),
+                    conditions,
+                });
+            }
+            Source::Segment(segment) => segment,
+        };
+        let (rows, summary) = (
+            segment.info.rows as u32,
+            summary.unwrap_or_else(Summary::unknown),
+        );
         let mut found = None;
-        if let Source::Segment(segment) = source
-            && segment.is_indexed()
-        {
-            let terms = conditions.iter().filter_map(|c| c.indexed_terms());
-            let terms: Vec<&Term> = terms.flatten().collect();
-            if !terms.is_empty() {
-                found = Some(segment.search_index(&terms).await?);
-                conditions.retain(|condition| condition.indexed_terms().is_none());
+        let terms = self.indexed_terms();
+        if segment.is_indexed() && !terms.is_empty() {
+            let rows = segment.search_index(&terms, &summary.first_words).await?;
+            found = Some(rows);
+            conditions.retain(|condition| condition.indexed_terms().is_none());
+        }
+        let (times, size) = match summary.times.is_empty() {
+            true => (vec![(segment.info.start, segment.info.end)], rows),
+            false => (summary.times.clone(), GROUP as u32),
+        };
+        let mut groups = vec![];
+        for (index, (first, last)) in times.into_iter().enumerate() {
+            let start = index as u32 * size;
+            let all = start..rows.min(start + size);
+            let is_in_range = first < self.end && last >= self.start;
+            if !is_in_range || !conditions.iter().all(|c| c.may_match(&summary, index)) {
+                continue;
+            }
+            let rows: Vec<u32> = match &found {
+                None => all.collect(),
+                Some(found) => found.range(all).collect(),
+            };
+            if !rows.is_empty() {
+                groups.push(Group { first, last, rows });
             }
         }
-        if found.as_ref().is_some_and(|found| found.is_empty()) {
-            return Ok((vec![], conditions));
-        }
-        let times = source.times().await?;
-        let rows = times.into_iter().zip(0..);
-        let rows = rows.filter(|(time, row)| {
-            (self.start..self.end).contains(time)
-                && found.as_ref().is_none_or(|found| found.contains(*row))
-        });
-        Ok((rows.collect(), conditions))
+        Ok(Plan { groups, conditions })
     }
 
     /// Calls `f` for each of the rows that matches, with a reader of the columns.
@@ -348,7 +469,7 @@ impl Search {
         let needed = conditions.iter().flat_map(|c| c.columns());
         let needed: BTreeSet<&str> = needed.chain(columns.iter().copied()).collect();
         let mut needed: Vec<&str> = needed.into_iter().collect();
-        needed.extend([TIME, OVERFLOW]);
+        needed.push(OVERFLOW);
         // in parts, so that not all of the columns are in memory at once
         for rows in rows.chunks(1 << 16) {
             let mut numbers = rows.iter();
@@ -364,49 +485,74 @@ impl Search {
         Ok(())
     }
 
+    /// Adds the newest matches of a source to the best so far.
+    async fn add_newest(
+        &self,
+        best: &mut Vec<Place>,
+        wanted: usize,
+        (index, source): (usize, &Source),
+        mut plan: Plan<'_>,
+    ) -> Result<()> {
+        plan.groups.sort_by_key(|group| group.last);
+        let mut length = wanted.max(GROUP);
+        while let Some(group) = plan.groups.pop() {
+            if is_enough(best, wanted, group.last) {
+                break;
+            }
+            let mut rows = group.rows;
+            while rows.len() < length
+                && let Some(group) = plan.groups.pop_if(|g| !is_enough(best, wanted, g.last))
+            {
+                rows.extend(group.rows);
+            }
+            rows.sort_unstable();
+            Self::check(
+                source,
+                &plan.conditions,
+                &[TIME],
+                &rows,
+                |reader, row, n| {
+                    if let Some(Cell::Int(time)) = reader.get(TIME, row)
+                        && (self.start..self.end).contains(&time)
+                    {
+                        best.push((time, index, n));
+                    }
+                },
+            )
+            .await?;
+            best.sort_unstable_by(|a, b| b.cmp(a));
+            best.truncate(wanted);
+            length = (length * 2).min(1 << 16);
+        }
+        Ok(())
+    }
+
     /// The newest records first.
     pub async fn records(&self, from: usize, size: usize) -> Result<Vec<Map<String, Value>>> {
         let wanted = from + size;
-        let mut newest: Vec<usize> = (0..self.sources.len()).collect();
-        newest.sort_by_key(|index| {
-            std::cmp::Reverse(match &self.sources[*index] {
-                Source::Memory { .. } => i64::MAX,
-                Source::Segment(segment) => segment.info.end,
-            })
-        });
+        let newest_time = |source: &Source| match source {
+            Source::Memory { .. } => i64::MAX,
+            Source::Segment(segment) => segment.info.end,
+        };
+        let mut newest: Vec<(usize, &Source)> = self.sources.iter().enumerate().collect();
+        newest.sort_by_key(|(_, source)| std::cmp::Reverse(newest_time(source)));
+        let is_local = newest.iter().all(|(_, source)| source.is_local());
         let mut best: Vec<Place> = vec![];
-        for index in newest {
-            let source = &self.sources[index];
-            let worst = (best.len() >= wanted).then(|| best.last().map_or(0, |place| place.0));
-            if let (Source::Segment(segment), Some(worst)) = (source, worst)
-                && segment.info.end < worst
-            {
-                break;
+        // one first, since the newest records are often enough
+        let (mut rest, mut at_once) = (&newest[..], 1);
+        while let Some((_, next)) = rest.first()
+            && !is_enough(&best, wanted, newest_time(next))
+        {
+            let (now, later) = rest.split_at(at_once.min(rest.len()));
+            rest = later;
+            if !is_local {
+                at_once = (at_once * 2).min(REMOTE_READS);
             }
-            let (mut rows, conditions) = self.candidates(source).await?;
-            rows.sort_unstable_by(|a, b| b.cmp(a));
-            let (mut offset, mut length) = (0, wanted.max(1024));
-            while offset < rows.len() {
-                let part = &rows[offset..rows.len().min(offset + length)];
-                if best.len() >= wanted && best.last().is_some_and(|place| place.0 > part[0].0) {
-                    break;
-                }
-                let place = |row: &(i64, u32)| (row.0, index, row.1);
-                if conditions.is_empty() {
-                    best.extend(part.iter().map(place));
-                } else {
-                    let times: BTreeMap<u32, i64> =
-                        part.iter().map(|(t, row)| (*row, *t)).collect();
-                    let numbers: Vec<u32> = times.keys().copied().collect();
-                    Self::check(source, &conditions, &[], &numbers, |_, _, row| {
-                        best.push((times[&row], index, row));
-                    })
+            let plans = now.iter().map(|(_, source)| self.plan(source).boxed());
+            let plans = try_join_all(plans.collect::<Vec<_>>()).await?;
+            for ((index, source), plan) in now.iter().zip(plans) {
+                self.add_newest(&mut best, wanted, (*index, source), plan)
                     .await?;
-                }
-                best.sort_unstable_by(|a, b| b.cmp(a));
-                best.truncate(wanted);
-                offset += part.len();
-                length = (length * 2).min(1 << 16);
             }
         }
         self.read_records(best.get(from..).unwrap_or_default())
@@ -434,34 +580,136 @@ impl Search {
     }
 
     /// The number of records by the start of their time bucket, and by the values of a field.
-    pub async fn count(
+    pub async fn count(&self, step: Option<i64>, by: Option<&str>) -> Result<Counts> {
+        // texts need much memory
+        let is_heavy = |c: &Condition| c.field().is_none() && c.indexed_terms().is_none();
+        let at_once = match self.sources.iter().all(Source::is_local) {
+            true => 1,
+            false if self.conditions.iter().any(is_heavy) => 2,
+            false => REMOTE_READS,
+        };
+        // boxed one by one, since the compiler cannot follow the lifetimes otherwise
+        let reads: Vec<BoxFuture<Result<Counts>>> = self
+            .sources
+            .iter()
+            .map(|source| self.count_source(source, step, by).boxed())
+            .collect();
+        let mut counts = stream::iter(reads).buffer_unordered(at_once);
+        let mut all = Counts::new();
+        while let Some(counts) = counts.try_next().await? {
+            for (key, count) in counts {
+                *all.entry(key).or_insert(0) += count;
+            }
+        }
+        Ok(all)
+    }
+
+    async fn count_source(
         &self,
+        source: &Source,
         step: Option<i64>,
         by: Option<&str>,
-    ) -> Result<BTreeMap<(i64, Option<String>), u64>> {
+    ) -> Result<Counts> {
+        let (summary, can_match) = self.summary(source).await?;
+        if !can_match {
+            return Ok(Counts::new());
+        }
+        let known = summary.as_ref();
+        let by = by.filter(|by| known.is_none_or(|known| !known.is_missing(by)));
+        if let Some(counts) = known.and_then(|known| self.known_counts(source, known, step, by)) {
+            return Ok(counts);
+        }
         let bucket = |time: i64| step.map_or(0, |step| time.div_euclid(step) * step);
-        let mut counts = BTreeMap::new();
-        for source in &self.sources {
-            let (rows, conditions) = self.candidates(source).await?;
-            if conditions.is_empty() && by.is_none() {
-                for (time, _) in rows {
-                    *counts.entry((bucket(time), None)).or_insert(0) += 1;
-                }
-                continue;
+        let mut counts = Counts::new();
+        let plan = self.plan_with(source, summary).await?;
+        // the times need not be read of groups that are in one bucket
+        let is_whole = |group: &Group| {
+            let is_in_range = group.first >= self.start && group.last < self.end;
+            is_in_range && bucket(group.first) == bucket(group.last)
+        };
+        let (whole, split): (Vec<Group>, _) = plan.groups.into_iter().partition(is_whole);
+        let value = |reader: &Reader, row| {
+            let value = by.and_then(|by| reader.get(by, row));
+            value.map(|value| value.text().into_owned())
+        };
+        let by: Vec<&str> = by.into_iter().collect();
+        if by.is_empty() && plan.conditions.is_empty() {
+            for group in whole {
+                *counts.entry((bucket(group.first), None)).or_insert(0) += group.rows.len() as u64;
             }
-            let numbers: Vec<u32> = rows.iter().map(|(_, row)| *row).collect();
-            let columns: Vec<&str> = by.into_iter().collect();
-            Self::check(source, &conditions, &columns, &numbers, |reader, row, _| {
-                let Some(Cell::Int(time)) = reader.get(TIME, row) else {
-                    return;
-                };
-                let value = by.and_then(|by| reader.get(by, row));
-                let value = value.map(|value| value.text().into_owned());
-                *counts.entry((bucket(time), value)).or_insert(0) += 1;
+        } else {
+            let rows: Vec<u32> = whole.iter().flat_map(|g| g.rows.iter().copied()).collect();
+            Self::check(source, &plan.conditions, &by, &rows, |reader, row, n| {
+                let group = whole.partition_point(|group| group.rows[0] <= n) - 1;
+                let key = (bucket(whole[group].first), value(reader, row));
+                *counts.entry(key).or_insert(0) += 1;
             })
             .await?;
         }
+        let rows: Vec<u32> = split.iter().flat_map(|g| g.rows.iter().copied()).collect();
+        let columns: Vec<&str> = by.iter().copied().chain([TIME]).collect();
+        Self::check(
+            source,
+            &plan.conditions,
+            &columns,
+            &rows,
+            |reader, row, _| {
+                if let Some(Cell::Int(time)) = reader.get(TIME, row)
+                    && (self.start..self.end).contains(&time)
+                {
+                    *counts
+                        .entry((bucket(time), value(reader, row)))
+                        .or_insert(0) += 1;
+                }
+            },
+        )
+        .await?;
         Ok(counts)
+    }
+
+    /// The counts if the summary of the segment has them all.
+    fn known_counts(
+        &self,
+        source: &Source,
+        summary: &Summary,
+        step: Option<i64>,
+        by: Option<&str>,
+    ) -> Option<Counts> {
+        let Source::Segment(segment) = source else {
+            return None;
+        };
+        let is_whole = segment.info.start >= self.start && segment.info.end < self.end;
+        if !is_whole || !step.is_none_or(|step| summary.fits(step)) {
+            return None;
+        }
+        // counts of two fields together are not known
+        let name = by.or_else(|| self.conditions.first()?.field());
+        if self
+            .conditions
+            .iter()
+            .any(|c| c.field().is_none() || c.field() != name)
+        {
+            return None;
+        }
+        let values = match name {
+            Some(name) => summary.values(name)?,
+            None => vec![None],
+        };
+        let is_wanted = |value: &Option<Cell>| {
+            let value = value.as_ref();
+            self.conditions.iter().all(|c| c.holds(value))
+        };
+        let wanted: Vec<bool> = values.iter().map(is_wanted).collect();
+        let mut counts = Counts::new();
+        for (time, value, count) in summary.counts(name) {
+            if wanted[value] {
+                let time = step.map_or(0, |step| time.div_euclid(step) * step);
+                let text = values[value].as_ref().filter(|_| by.is_some());
+                let text = text.map(|value| value.text().into_owned());
+                *counts.entry((time, text)).or_insert(0) += count;
+            }
+        }
+        Some(counts)
     }
 }
 

@@ -44,7 +44,7 @@ use lance_table::{
 };
 use object_store::path::Path;
 
-use crate::remote::Remote;
+use crate::{remote::Remote, summary::Summary};
 
 pub const BATCH_ROWS: usize = 8192;
 const VERSION: ConcreteFileVersion = ConcreteFileVersion::V2_2;
@@ -67,6 +67,14 @@ fn delete(result: io::Result<()>) {
     {
         eprintln!("An unused file could not be deleted: {error}");
     }
+}
+
+pub fn write_synced(dir: &std::path::Path, name: &str, content: &[u8]) -> io::Result<()> {
+    let new = dir.join(format!("{name}.new"));
+    fs::write(&new, content)?;
+    fs::File::open(&new)?.sync_all()?;
+    fs::rename(new, dir.join(name))?;
+    fs::File::open(dir)?.sync_all()
 }
 
 impl Files {
@@ -145,14 +153,19 @@ impl Files {
     }
 
     /// Deletes what a crash left behind: files that no manifest names.
-    pub fn delete_unused(&self, used: &[&str]) -> io::Result<()> {
-        for name in self.names("data")? {
+    pub fn delete_unused(&self, used: &[&str], local: &[&str]) -> io::Result<()> {
+        for name in self.names("meta")? {
             if !used.contains(&name.as_str()) {
+                delete(fs::remove_file(self.dir.join("meta").join(name)));
+            }
+        }
+        for name in self.names("data")? {
+            if !local.contains(&name.as_str()) {
                 delete(fs::remove_file(self.dir.join("data").join(name)));
             }
         }
         for name in self.names("text")? {
-            if !used.contains(&name.as_str()) {
+            if !local.contains(&name.as_str()) {
                 delete(fs::remove_file(self.dir.join("text").join(name)));
             }
         }
@@ -168,16 +181,57 @@ impl Files {
         self.dir.join("data").join(name).exists()
     }
 
-    pub async fn upload(&self, to: &Remote, name: &str, is_indexed: bool) -> Result<()> {
-        if is_indexed {
-            to.upload(&self.dir.join("text").join(name), "text", name)
-                .await?;
+    pub async fn upload(&self, to: &Remote, name: &str) -> Result<()> {
+        for dir in ["text", "meta", "data"] {
+            let from = self.dir.join(dir).join(name);
+            if dir == "data" || from.exists() {
+                to.upload(&from, dir, name).await?;
+            }
         }
-        to.upload(&self.dir.join("data").join(name), "data", name)
-            .await
+        Ok(())
     }
 
-    /// Deletes the local files of a segment.
+    /// Writes a summary, and returns its size.
+    pub fn write_summary(&self, name: &str, content: &[u8]) -> io::Result<u64> {
+        let dir = self.dir.join("meta");
+        if !dir.exists() {
+            fs::create_dir_all(&dir)?;
+            fs::File::open(&self.dir)?.sync_all()?;
+        }
+        write_synced(&dir, name, content)?;
+        Ok(content.len() as u64)
+    }
+
+    /// Reads a summary, and whether the segment may have all of the words. Fetches it if needed.
+    pub async fn read_summary(&self, name: &str, words: Vec<String>) -> Result<(Summary, bool)> {
+        let path = self.dir.join("meta").join(name);
+        let read = tokio::task::spawn_blocking(move || {
+            let result = Summary::read(&path, &words);
+            (result, words)
+        });
+        let (result, words) = read.await.map_err(io::Error::other)?;
+        match (result, &self.remote) {
+            (Err(error), Some(remote)) if error.kind() == io::ErrorKind::NotFound => {
+                let content = remote.download("meta", name).await?;
+                if let Err(error) = self.write_summary(name, &content) {
+                    eprintln!("A summary cannot be saved: {error}");
+                }
+                let mut file = io::Cursor::new(&content);
+                Ok(Summary::decode(&mut file, content.len() as u64, &words)?)
+            }
+            (result, _) => Ok(result?),
+        }
+    }
+
+    pub fn has_summary(&self, name: &str) -> bool {
+        self.dir.join("meta").join(name).exists()
+    }
+
+    pub fn delete_summary(&self, name: &str) {
+        delete(fs::remove_file(self.dir.join("meta").join(name)));
+    }
+
+    /// Deletes the local files of a segment apart from its summary.
     pub fn delete(&self, name: &str) {
         delete(fs::remove_file(self.dir.join("data").join(name)));
         delete(fs::remove_file(self.dir.join("text").join(name)));
@@ -225,10 +279,11 @@ impl Files {
     pub async fn read(
         &self,
         name: &str,
+        size: Option<u64>,
         columns: Option<&[&str]>,
         rows: Option<&[u32]>,
     ) -> Result<Batches> {
-        self.read_file("data", name, columns, rows, BATCH_ROWS)
+        self.read_file("data", name, size, columns, rows, BATCH_ROWS)
             .await
     }
 
@@ -236,11 +291,12 @@ impl Files {
     pub async fn read_index(
         &self,
         name: &str,
+        size: Option<u64>,
         columns: &[&str],
         rows: Option<&[u32]>,
         batch_rows: usize,
     ) -> Result<Batches> {
-        self.read_file("text", name, Some(columns), rows, batch_rows)
+        self.read_file("text", name, size, Some(columns), rows, batch_rows)
             .await
     }
 
@@ -248,22 +304,25 @@ impl Files {
         &self,
         dir: &str,
         name: &str,
+        size: Option<u64>,
         columns: Option<&[&str]>,
         rows: Option<&[u32]>,
         batch_rows: usize,
     ) -> Result<Batches> {
-        let open = async |store: &Arc<ObjectStore>, root: &Path| {
+        let open = async |store: &Arc<ObjectStore>, root: &Path, size: CachedFileSize| {
             let path = root.clone().join(dir).join(name);
             let config = SchedulerConfig::max_bandwidth(store);
             let scheduler = ScanScheduler::new(store.clone(), config);
-            let file = scheduler
-                .open_file(&path, &CachedFileSize::unknown())
-                .await?;
+            let file = scheduler.open_file(&path, &size).await?;
             Result::Ok((path, file))
         };
-        let (path, file) = match (open(&self.store, &self.root).await, &self.remote) {
+        // with a known size, a missing file would only be noticed later
+        let local = open(&self.store, &self.root, CachedFileSize::unknown()).await;
+        let (path, file) = match (local, &self.remote) {
             (Err(_), Some(remote)) if !self.dir.join(dir).join(name).exists() => {
-                open(&remote.store, &remote.root).await?
+                // a known size saves a request
+                let size = size.map_or(CachedFileSize::unknown(), CachedFileSize::new);
+                open(&remote.store, &remote.root, size).await?
             }
             (local, _) => local?,
         };
@@ -286,21 +345,25 @@ impl Files {
                 }
             }
         };
-        let (size, ahead) = (batch_rows as u32, 2);
+        let (rows, ahead) = (batch_rows as u32, 2);
         let filter = FilterExpression::no_filter();
         let stream = match columns {
-            None => reader.read_stream(params, size, ahead, filter).await?,
+            None => reader.read_stream(params, rows, ahead, filter).await?,
             Some(columns) => {
                 let schema = reader.schema().clone();
-                let columns: Vec<&str> = columns
+                let mut columns: Vec<&str> = columns
                     .iter()
                     .copied()
                     .filter(|column| schema.field(column).is_some())
                     .collect();
+                if columns.is_empty() {
+                    // only the number of rows matters
+                    columns.push(&schema.fields[0].name);
+                }
                 let projection =
                     versions::reader_projection_from_column_names(VERSION, &schema, &columns)?;
                 reader
-                    .read_stream_projected(params, size, ahead, projection, filter)
+                    .read_stream_projected(params, rows, ahead, projection, filter)
                     .await?
             }
         };

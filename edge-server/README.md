@@ -52,6 +52,9 @@ Lance tables, apart from the last minutes.
   delete them, but should abort incomplete multipart uploads.
 - A server with an empty data directory takes over the records at its address, and the previous
   server stops uploading. What was not uploaded yet stays on the old disk.
+- A search first looks at the summary of each segment, which stays on the disk. Counts over time, by
+  level or by another field with at most 16 values often need nothing else. Neither do words that
+  are nowhere. All else reads only the parts of the files that can match.
 - The first start needs S3. Later ones do not.
 - Lists of metrics and labels without a time range cover only what is on the disk.
 
@@ -98,6 +101,9 @@ instead: a list of time, value and number of records.
 2. Records are also in memory, until there are enough for a segment: a Lance file, and an index of
    its words from 1 MB on. The new version of the table is then written, and the log deleted.
 3. Eight or more small segments become one.
+4. Each segment of logs has a summary in `meta/`: counts for each minute (or longer, if it covers
+   more than a day), the time and number ranges of each 1024 records, and a Bloom filter of the
+   words. It takes 1 to 2 % of the space of the segment.
 
 After a crash the log fills the memory again. Each table knows the last log file it has saved, so
 that nothing is added twice.

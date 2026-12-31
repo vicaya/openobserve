@@ -298,7 +298,16 @@ pub enum Cell<'a> {
     Text(Cow<'a, str>),
 }
 
-impl Cell<'_> {
+impl<'a> Cell<'a> {
+    pub fn from_json(value: &'a Value) -> Option<Self> {
+        Some(match value {
+            Value::Number(number) => Self::Int(number.as_i64()?),
+            Value::Bool(flag) => Self::Bool(*flag),
+            Value::String(text) => Self::Text(text.into()),
+            _ => return None,
+        })
+    }
+
     pub fn text(&self) -> Cow<'_, str> {
         match self {
             Self::Int(number) => number.to_string().into(),
@@ -308,7 +317,7 @@ impl Cell<'_> {
         }
     }
 
-    fn json(self) -> Value {
+    pub fn json(self) -> Value {
         match self {
             Self::Int(number) => number.into(),
             Self::Float(number) => number.into(),

@@ -109,21 +109,21 @@ async fn reads_from_s3_what_is_no_longer_local() {
     assert_eq!(upload(&engine).await.unwrap(), 0);
 
     let searches = ["", "timeout", "tim*", "level=error timeout", "n<100"];
-    let mut expected = vec![];
-    for text in searches {
-        expected.push(search(&engine, text).await);
-    }
+    let mut expected = search_all(&engine, &searches);
     for segment in segments(&engine) {
         segment.evict();
     }
     assert_eq!(count(&setup.data.path().join("logs/o/s/data")), 0);
     assert_eq!(count(&setup.data.path().join("logs/o/s/text")), 0);
-    assert_eq!(engine.disk_usage().0, 0);
+    // the summaries stay
+    assert_eq!(count(&setup.data.path().join("logs/o/s/meta")), names);
+    assert!(engine.disk_usage().0 < 50_000);
     write(&engine, json!([log(12_000)])).await;
     stop(engine).await;
     let engine = Engine::open(setup.config(None)).await.unwrap();
-    for (text, expected) in searches.iter().zip(&mut expected).skip(1) {
-        assert!(search(&engine, text).await == *expected, "{text}");
+    let found = search_all(&engine, &searches);
+    for ((text, expected), found) in searches.iter().zip(&mut expected).zip(&found).skip(1) {
+        assert!(found == expected, "{text}");
     }
     assert_eq!(
         numbers(&search(&engine, "").await),
@@ -145,8 +145,28 @@ async fn reads_from_s3_what_is_no_longer_local() {
     upload(&engine).await.unwrap();
     assert_eq!(count(&setup.table_on_s3().join("data")), names + 1);
 
+    for segment in segments(&engine) {
+        segment.evict();
+    }
     setup.break_link();
-    assert_eq!(search_newest(&engine).await, 12_000);
+    // the summaries know these without S3, and the words of large segments
+    let known = async |text, rows: std::ops::Range<i64>| {
+        let logs = engine.log_stream("o", "s").unwrap();
+        let search = crate::search::Search::new(
+            &logs,
+            text,
+            T0 + rows.start * 20_000,
+            T0 + rows.end * 20_000,
+        );
+        let counts = search.count(Some(60_000_000), Some("level")).await;
+        assert!(counts.is_ok(), "{text}");
+        counts.unwrap().values().sum::<u64>()
+    };
+    assert_eq!(known("", 0..13_000).await, 12_001);
+    assert_eq!(known("level=error", 0..13_000).await, 4000);
+    assert_eq!(known("level=fatal", 0..13_000).await, 0);
+    assert_eq!(known("absent", 3000..11_000).await, 0);
+    assert_eq!(known("n>20000", 0..13_000).await, 0);
     let logs = engine.log_stream("o", "s").unwrap();
     let old = crate::search::Search::new(&logs, "", T0, T0 + (1 << 40));
     assert!(old.records(0, 100).await.is_err());
@@ -156,14 +176,6 @@ async fn reads_from_s3_what_is_no_longer_local() {
     config.remote = None;
     let error = Engine::open(config).await.err().unwrap().to_string();
     assert!(error.contains("ZO_S3_URI"), "{error}");
-}
-
-async fn search_newest(engine: &Engine) -> i64 {
-    let logs = engine.log_stream("o", "s").unwrap();
-    let search = crate::search::Search::new(&logs, "", T0, T0 + (1 << 40));
-    search.records(0, 1).await.unwrap()[0]["n"]
-        .as_i64()
-        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -228,6 +240,14 @@ async fn a_new_device_takes_over() {
     stop(new).await;
     let new = Engine::open(setup.config(None)).await.unwrap();
     assert_eq!(numbers(&search(&new, "").await), Vec::from_iter(0..=3200));
+    let summaries = setup.data.path().join("logs/o/s/meta");
+    assert_eq!(
+        count(&summaries),
+        segments(&new)
+            .iter()
+            .filter(|s| s.info.summary_bytes > 0)
+            .count()
+    );
 
     let error = upload(&engine).await.unwrap_err().to_string();
     assert!(error.contains("taken over"), "{error}");

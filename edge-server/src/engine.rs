@@ -659,20 +659,26 @@ impl Engine {
         }
         segments.sort_by_key(|(_, segment)| segment.info.end);
         let mut remove: BTreeMap<usize, Vec<Arc<Segment>>> = BTreeMap::new();
-        let mut is_waiting = false;
+        let (mut is_waiting, mut summaries) = (false, vec![]);
         for (index, segment) in segments {
             let is_old = segment.info.end < oldest;
             if excess == 0 && !is_old {
                 break;
             }
-            let bytes = segment.local_bytes();
+            let mut bytes = segment.local_bytes();
             if is_old || !has_remote {
                 remove.entry(index).or_default().push(segment);
             } else if !segment.is_uploaded() {
                 is_waiting = true;
                 continue;
-            } else if segment.is_local() {
-                segment.evict();
+            } else {
+                if segment.is_local() {
+                    segment.evict();
+                    bytes -= segment.local_bytes();
+                } else {
+                    bytes = 0;
+                }
+                summaries.push(segment);
             }
             excess = excess.saturating_sub(bytes);
         }
@@ -683,6 +689,14 @@ impl Engine {
                 stores[index].name()
             );
             stores[index].table().remove(segments).await?;
+        }
+        // the summaries are what is left of segments that are only on S3
+        for segment in summaries {
+            if excess == 0 {
+                break;
+            }
+            excess = excess.saturating_sub(segment.local_bytes());
+            segment.evict_summary();
         }
         if excess > 0 && is_waiting {
             self.upload_wake.notify_one();

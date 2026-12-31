@@ -27,8 +27,9 @@ use lance_core::{Result, datatypes::Schema};
 
 use crate::{
     files::{BATCH_ROWS, Files},
-    index,
+    index::{self, Words},
     record::{Chunk, Fields, Kind, OVERFLOW, Reader, TEXT_FIELDS, TIME, to_batch},
+    summary::Summary,
     table::{Change, Info, Segment, Segments, Table, merged_info},
     words::each_word,
 };
@@ -73,6 +74,16 @@ fn base_schema() -> Result<Schema> {
         Field::new(TIME, DataType::Int64, false),
         Field::new(OVERFLOW, DataType::Utf8, true),
     ]))
+}
+
+fn add_index(
+    segment: &mut Segment,
+    mut summary: Summary,
+    (size, words): (u64, Words),
+) -> Result<()> {
+    segment.info.index_bytes = size;
+    summary.first_words = words.first;
+    segment.add_summary(&summary, &words.hashes)
 }
 
 impl Logs {
@@ -229,17 +240,22 @@ impl Logs {
             .iter()
             .map(|field| field.name().clone())
             .collect();
+        let mut summary = Summary::new(info.start, info.end);
         let slices: Vec<_> = (0..batch.num_rows())
             .step_by(BATCH_ROWS)
             .map(|start| Ok(batch.slice(start, BATCH_ROWS.min(batch.num_rows() - start))))
             .collect();
+        slices.iter().flatten().for_each(|slice| summary.add(slice));
         drop(batch);
         let batches = stream::iter(slices).boxed();
         let schema = schema.project(&names)?;
         let mut segment = self.table.write(&schema, batches, info).await?;
         if segment.info.raw >= MIN_INDEXED {
             let words = self.read_words(&segment).await?;
-            segment.info.index_bytes = words.write(&self.table.files, &segment.name).await?;
+            let index = words.write(&self.table.files, &segment.name).await?;
+            add_index(&mut segment, summary, index)?;
+        } else {
+            segment.add_summary(&summary, &[])?;
         }
         Ok(segment)
     }
@@ -262,7 +278,7 @@ impl Logs {
     }
 
     /// Makes one index of those of the segments, in whose order the rows are.
-    async fn merge_words(&self, segments: &[Arc<Segment>], name: &str) -> Result<u64> {
+    async fn merge_words(&self, segments: &[Arc<Segment>], name: &str) -> Result<(u64, Words)> {
         let (mut sources, mut first) = (vec![], 0);
         for segment in segments {
             let source = match segment.is_indexed() {
@@ -293,12 +309,11 @@ impl Logs {
         let names: Vec<&String> = fields.map(|field| &field.name).collect();
         let merged = schema.project(&names)?;
         let arrow = Arc::new(ArrowSchema::from(&merged));
-        let files = self.table.files.clone();
+        let info = merged_info(&segments);
+        let summary = Arc::new(Mutex::new(Summary::new(info.start, info.end)));
+        let adding = summary.clone();
         let batches = stream::iter(segments.clone())
-            .then(move |segment| {
-                let files = files.clone();
-                async move { files.read(&segment.name, None, None).await }
-            })
+            .then(async |segment: Arc<Segment>| segment.read(None, None).await)
             .try_flatten()
             .and_then(move |batch| {
                 let columns = arrow.fields().iter().map(|field| {
@@ -308,11 +323,15 @@ impl Logs {
                 let result = RecordBatch::try_new(arrow.clone(), columns.collect());
                 async move { Ok(result?) }
             })
+            .inspect_ok(move |batch| adding.lock().unwrap().add(batch))
             .boxed();
-        let info = merged_info(&segments);
         let mut segment = self.table.write(&merged, batches, info).await?;
+        let summary = std::mem::take(&mut *summary.lock().unwrap());
         if segment.info.raw >= MIN_INDEXED {
-            segment.info.index_bytes = self.merge_words(&segments, &segment.name).await?;
+            let index = self.merge_words(&segments, &segment.name).await?;
+            add_index(&mut segment, summary, index)?;
+        } else {
+            segment.add_summary(&summary, &[])?;
         }
         let change = Change {
             schema,

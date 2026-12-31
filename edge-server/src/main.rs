@@ -27,6 +27,7 @@ mod promql;
 mod record;
 mod remote;
 mod search;
+mod summary;
 mod table;
 mod wal;
 mod words;

@@ -456,7 +456,7 @@ impl Metrics {
         }
         let mut merged = Series::new();
         for segment in &segments {
-            let mut batches = self.table.files.read(&segment.name, None, None).await?;
+            let mut batches = segment.read(None, None).await?;
             while let Some(batch) = batches.try_next().await? {
                 let (names, labels) = (strings(&batch, "metric")?, strings(&batch, "labels")?);
                 let samples = samples(&batch)?;
@@ -510,11 +510,7 @@ impl Metrics {
             if start == i64::MIN && !segment.is_local() {
                 continue;
             }
-            let mut batches = self
-                .table
-                .files
-                .read(&segment.name, Some(&columns), None)
-                .await?;
+            let mut batches = segment.read(Some(&columns), None).await?;
             while let Some(batch) = batches.try_next().await? {
                 let (names, labels) = (strings(&batch, "metric")?, strings(&batch, "labels")?);
                 let (first, last) = (numbers(&batch, TIME)?, numbers(&batch, "end")?);
@@ -602,9 +598,8 @@ impl Metrics {
         end: i64,
         is_wanted: &mut impl FnMut(&str, &str) -> bool,
     ) -> Result<Vec<((String, String), Vec<Sample>)>> {
-        let files = &self.table.files;
         let columns = ["metric", "labels", TIME, "end"];
-        let mut batches = files.read(&segment.name, Some(&columns), None).await?;
+        let mut batches = segment.read(Some(&columns), None).await?;
         let (mut keys, mut rows, mut offset) = (vec![], vec![], 0);
         while let Some(batch) = batches.try_next().await? {
             let (names, labels) = (strings(&batch, "metric")?, strings(&batch, "labels")?);
@@ -620,9 +615,7 @@ impl Metrics {
             offset += batch.num_rows() as u32;
         }
         let columns = ["times", "values"];
-        let mut batches = files
-            .read(&segment.name, Some(&columns), Some(&rows))
-            .await?;
+        let mut batches = segment.read(Some(&columns), Some(&rows)).await?;
         let mut found = Vec::with_capacity(rows.len());
         while let Some(batch) = batches.try_next().await? {
             let samples = samples(&batch)?;

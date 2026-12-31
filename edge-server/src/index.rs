@@ -17,8 +17,9 @@
 //! block of sorted words per row, so that a search reads only the first words and one block.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, VecDeque},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use arrow_array::{ArrayRef, BinaryArray, RecordBatch, StringArray, cast::AsArray};
@@ -29,6 +30,7 @@ use roaring::RoaringBitmap;
 
 use crate::{
     files::{Batches, Files},
+    summary,
     words::{MAX_INDEXED, Term},
 };
 
@@ -109,7 +111,7 @@ impl Builder {
         entries.into()
     }
 
-    pub async fn write(self, files: &Files, name: &str) -> Result<u64> {
+    pub async fn write(self, files: &Files, name: &str) -> Result<(u64, Words)> {
         write(files, name, vec![(Source::Memory(self), 0)]).await
     }
 }
@@ -162,6 +164,14 @@ impl Block {
     }
 }
 
+/// What a summary needs to know about an index.
+#[derive(Default)]
+pub struct Words {
+    /// The first word of each block.
+    pub first: Vec<String>,
+    pub hashes: Vec<u32>,
+}
+
 pub enum Source {
     Memory(Builder),
     /// The index with this name.
@@ -186,7 +196,7 @@ impl Cursor {
             },
             Source::File(name) => Self {
                 entries: VecDeque::new(),
-                blocks: files.read_index(&name, &[BLOCK], None, 1).await?,
+                blocks: files.read_index(&name, None, &[BLOCK], None, 1).await?,
                 offset,
             },
         })
@@ -209,6 +219,7 @@ impl Cursor {
 struct Merge {
     cursors: Vec<Cursor>,
     next: BTreeMap<(String, usize), Vec<u8>>,
+    words: Arc<Mutex<Words>>,
 }
 
 impl Merge {
@@ -240,15 +251,20 @@ impl Merge {
 
     async fn block(&mut self) -> Result<Option<RecordBatch>> {
         let mut block = Block::default();
+        let mut hashes = vec![];
         while block.bytes.len() < BLOCK_BYTES {
             let Some((word, rows)) = self.next().await? else {
                 break;
             };
+            hashes.push(summary::hash(&word));
             block.push(word, &rows.bytes);
         }
         if block.bytes.is_empty() {
             return Ok(None);
         }
+        let mut words = self.words.lock().unwrap();
+        words.first.push(block.first.clone());
+        words.hashes.extend(hashes);
         let bytes = zstd::encode_all(&*block.bytes, 1)?;
         let columns: Vec<ArrayRef> = vec![
             Arc::new(StringArray::from_iter_values([block.first])),
@@ -266,11 +282,13 @@ fn arrow_schema() -> Arc<ArrowSchema> {
 }
 
 /// Writes one index for the sources, each of which starts at its own row, in ascending order.
-/// Returns the size of the file.
-pub async fn write(files: &Files, name: &str, sources: Vec<(Source, u32)>) -> Result<u64> {
+/// Returns the size of the file, and what is in it.
+pub async fn write(files: &Files, name: &str, sources: Vec<(Source, u32)>) -> Result<(u64, Words)> {
+    let words = Arc::new(Mutex::new(Words::default()));
     let mut merge = Merge {
         cursors: vec![],
         next: BTreeMap::new(),
+        words: words.clone(),
     };
     for (index, (source, offset)) in sources.into_iter().enumerate() {
         merge
@@ -282,7 +300,9 @@ pub async fn write(files: &Files, name: &str, sources: Vec<(Source, u32)>) -> Re
         Ok(merge.block().await?.map(|block| (block, merge)))
     });
     let schema = Schema::try_from(arrow_schema().as_ref())?;
-    files.write_index(name, &schema, blocks.boxed()).await
+    let size = files.write_index(name, &schema, blocks.boxed()).await?;
+    let words = std::mem::take(&mut *words.lock().unwrap());
+    Ok((size, words))
 }
 
 /// Whether [`search`] can find the term.
@@ -295,13 +315,22 @@ pub fn is_searchable(term: &Term) -> bool {
     }
 }
 
-/// The rows that have all terms.
-pub async fn search(files: &Files, name: &str, terms: &[&Term]) -> Result<RoaringBitmap> {
-    let mut firsts: Vec<String> = vec![];
-    let mut batches = files.read_index(name, &[FIRST], None, 1024).await?;
-    while let Some(batch) = batches.try_next().await? {
-        let words = batch.column(0).as_string::<i32>().iter().flatten();
-        firsts.extend(words.map(str::to_string));
+/// The rows that have all terms. The first words of the blocks save a request if they are known.
+pub async fn search(
+    files: &Files,
+    name: &str,
+    size: u64,
+    terms: &[&Term],
+    first: &[String],
+) -> Result<RoaringBitmap> {
+    let size = Some(size);
+    let mut first = Cow::Borrowed(first);
+    if first.is_empty() {
+        let mut batches = files.read_index(name, size, &[FIRST], None, 1024).await?;
+        while let Some(batch) = batches.try_next().await? {
+            let words = batch.column(0).as_string::<i32>().iter().flatten();
+            first.to_mut().extend(words.map(str::to_string));
+        }
     }
     let mut found: Option<RoaringBitmap> = None;
     for term in terms {
@@ -309,14 +338,16 @@ pub async fn search(files: &Files, name: &str, terms: &[&Term]) -> Result<Roarin
             return Err(Error::internal("The index cannot find such a term"));
         };
         // the last block that starts before the word may have it as well
-        let start = firsts
-            .partition_point(|first| first < word)
+        let start = first
+            .partition_point(|start| start < word)
             .saturating_sub(1);
-        let is_after = |first: &String| first > word && !term.matches(first);
-        let end = firsts.partition_point(|first| !is_after(first));
+        let is_after = |start: &String| start > word && !term.matches(start);
+        let end = first.partition_point(|start| !is_after(start));
         let numbers: Vec<u32> = (start as u32..end as u32).collect();
         let mut rows = RoaringBitmap::new();
-        let mut batches = files.read_index(name, &[BLOCK], Some(&numbers), 16).await?;
+        let mut batches = files
+            .read_index(name, size, &[BLOCK], Some(&numbers), 16)
+            .await?;
         while let Some(batch) = batches.try_next().await? {
             for block in batch.column(0).as_binary::<i32>().iter().flatten() {
                 let entries = Block::read(block)?;
@@ -370,7 +401,7 @@ mod tests {
         let files = Files::new(dir.path().to_path_buf(), None, cache)
             .await
             .unwrap();
-        builder(0..ROWS, 0).write(&files, "whole").await.unwrap();
+        let whole = builder(0..ROWS, 0).write(&files, "whole").await.unwrap();
         let mut sources = vec![];
         for (index, start) in (0..ROWS).step_by(3000).enumerate() {
             let part = builder(start..start + 3000, start);
@@ -383,7 +414,8 @@ mod tests {
             };
             sources.push((source, start));
         }
-        write(&files, "merged", sources).await.unwrap();
+        let merged = write(&files, "merged", sources).await.unwrap();
+        assert_eq!(whole.1.hashes, merged.1.hashes);
         for text in [
             "all",
             "w1",
@@ -406,9 +438,11 @@ mod tests {
                     .all(|term| words.iter().any(|word| term.matches(word)))
             };
             let expected: RoaringBitmap = (0..ROWS).filter(is_match).collect();
-            for name in ["whole", "merged"] {
-                let found = search(&files, name, &terms).await.unwrap();
-                assert_eq!(found, expected, "{text} in {name}");
+            for (name, (size, words)) in [("whole", &whole), ("merged", &merged)] {
+                for first in [&[][..], &words.first] {
+                    let found = search(&files, name, *size, &terms, first).await.unwrap();
+                    assert_eq!(found, expected, "{text} in {name}");
+                }
             }
         }
     }

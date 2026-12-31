@@ -16,7 +16,7 @@
 //! The copy of the tables on S3. One server owns an address, and writes there what its own disk
 //! already has. A new server without records takes over what it finds.
 
-use std::{fs, io, path::Path as FilePath, sync::Arc};
+use std::{fs, path::Path as FilePath, sync::Arc};
 
 use futures::TryStreamExt;
 use lance_core::{Error, Result};
@@ -36,6 +36,8 @@ use tokio::io::AsyncReadExt;
 use url::Url;
 use uuid::Uuid;
 
+use crate::files::write_synced;
+
 /// The smallest part that S3 takes.
 const PART: usize = 5 << 20;
 /// Which server writes to the address, on both sides.
@@ -51,14 +53,6 @@ pub struct Remote {
 
 fn failed(error: object_store::Error) -> Error {
     Error::io(format!("S3: {error}"))
-}
-
-fn write_synced(dir: &FilePath, name: &str, content: &[u8]) -> io::Result<()> {
-    let new = dir.join(format!("{name}.new"));
-    fs::write(&new, content)?;
-    fs::File::open(&new)?.sync_all()?;
-    fs::rename(new, dir.join(name))?;
-    fs::File::open(dir)?.sync_all()
 }
 
 impl Remote {
@@ -263,6 +257,7 @@ impl Remote {
     pub async fn segments(&self) -> Result<Vec<String>> {
         let mut names = self.names("data").await?;
         names.extend(self.names("text").await?);
+        names.extend(self.names("meta").await?);
         names.sort();
         names.dedup();
         Ok(names)
@@ -299,7 +294,20 @@ impl Remote {
         result.map_err(failed)
     }
 
-    pub async fn delete(&self, dir: &str, name: &str) -> Result<()> {
+    pub async fn download(&self, dir: &str, name: &str) -> Result<Vec<u8>> {
+        let found = self.store.inner.get(&self.path(dir).join(name)).await;
+        let bytes = found.map_err(failed)?.bytes().await.map_err(failed)?;
+        Ok(bytes.to_vec())
+    }
+
+    pub async fn delete_segment(&self, name: &str) -> Result<()> {
+        for dir in ["data", "text", "meta"] {
+            self.delete(dir, name).await?;
+        }
+        Ok(())
+    }
+
+    async fn delete(&self, dir: &str, name: &str) -> Result<()> {
         match self.store.inner.delete(&self.path(dir).join(name)).await {
             Err(error) if !matches!(error, object_store::Error::NotFound { .. }) => {
                 Err(failed(error))
