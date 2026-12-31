@@ -17,7 +17,9 @@ docker run -p 5080:5080 -v data:/data -e ZO_ROOT_USER_EMAIL=root@example.com \
 ```
 
 `FEATURES=s3 edge-server/build.sh` makes an image that is 4 MB larger and can [keep all records on
-S3](#s3).
+S3](#s3). `ARCH=arm64 edge-server/build.sh` makes one for 64-bit Arm, such as a Raspberry Pi 3 or
+later with a 64-bit system, also on another machine. The program uses AES and similar instructions
+only if the CPU has them.
 
 ## Settings
 
