@@ -18,7 +18,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap, hash_map::Entry},
-    path::PathBuf,
     sync::{Arc, Mutex, RwLock},
 };
 
@@ -30,12 +29,13 @@ use arrow_array::{
 };
 use arrow_schema::{DataType, Field, Schema as ArrowSchema};
 use futures::{StreamExt, TryStreamExt, stream};
-use lance_core::{Error, Result, cache::LanceCache, datatypes::Schema};
+use lance_core::{Error, Result, datatypes::Schema};
 use promql_parser::label::Matchers;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    files::Files,
     record::TIME,
     table::{Change, Info, Segment, Segments, Table, merged_info},
 };
@@ -321,8 +321,8 @@ fn may_match(matchers: &Matchers, name: &str) -> bool {
 }
 
 impl Metrics {
-    pub async fn open(org: &str, dir: PathBuf, cache: Arc<LanceCache>) -> Result<Self> {
-        let table = Table::open(dir, cache).await?;
+    pub async fn open(org: &str, files: Files) -> Result<Self> {
+        let table = Table::open(files).await?;
         let descriptions = table.metadata(DESCRIPTIONS);
         let state = State {
             descriptions: serde_json::from_str(descriptions.as_deref().unwrap_or("{}"))?,
@@ -491,7 +491,8 @@ impl Metrics {
         self.table.segments()
     }
 
-    /// Where any series with samples between the times are, both included.
+    /// Where any series with samples between the times are, both included. Without a start, only
+    /// what is on the local disk counts: a list of names is not worth reading everything on S3.
     pub async fn summaries(&self, start: i64, end: i64) -> Result<Vec<Summary>> {
         let mut found = vec![];
         let segments = self.with_memory(|(name, labels), samples| {
@@ -506,6 +507,9 @@ impl Metrics {
         });
         let columns = ["metric", "labels", TIME, "end", "samples"];
         for segment in overlapping(&segments, start, end) {
+            if start == i64::MIN && !segment.is_local() {
+                continue;
+            }
             let mut batches = self
                 .table
                 .files

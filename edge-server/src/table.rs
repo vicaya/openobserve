@@ -17,16 +17,16 @@
 //! times. Only the maintenance task changes it, so changes need no lock against each other.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
-    path::PathBuf,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
-use lance_core::{Error, Result, cache::LanceCache, datatypes::Schema};
+use lance_core::{Error, Result, datatypes::Schema};
 use lance_table::format::{DataFile, Fragment, Manifest};
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,7 @@ use uuid::Uuid;
 use crate::{
     files::{Batches, Files},
     index,
+    remote::Remote,
     words::Term,
 };
 
@@ -60,6 +61,9 @@ pub struct Segment {
     file: DataFile,
     files: Files,
     is_obsolete: AtomicBool,
+    is_local: AtomicBool,
+    /// Whether the manifest on S3 has it too.
+    is_uploaded: AtomicBool,
 }
 
 impl Drop for Segment {
@@ -84,6 +88,29 @@ impl Segment {
         index::search(&self.files, &self.name, terms).await
     }
 
+    /// The bytes on the local disk.
+    pub fn local_bytes(&self) -> u64 {
+        match self.is_local() {
+            true => self.info.bytes + self.info.index_bytes,
+            false => 0,
+        }
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.is_local.load(Ordering::Relaxed)
+    }
+
+    pub fn is_uploaded(&self) -> bool {
+        self.is_uploaded.load(Ordering::Relaxed)
+    }
+
+    /// Deletes the local files. From then on reads go to S3.
+    pub fn evict(&self) {
+        assert!(self.is_uploaded());
+        self.is_local.store(false, Ordering::Relaxed);
+        self.files.delete(&self.name);
+    }
+
     pub fn field_ids(&self) -> &[i32] {
         &self.file.fields
     }
@@ -102,6 +129,15 @@ pub struct Table {
     pub files: Files,
     segments: RwLock<Segments>,
     committed: Mutex<Committed>,
+    uploads: tokio::sync::Mutex<Option<Uploads>>,
+}
+
+/// What is on S3.
+struct Uploads {
+    version: u64,
+    listed: HashSet<String>,
+    /// Also those that the manifest does not list, or no longer.
+    segments: HashSet<String>,
 }
 
 pub struct Change {
@@ -112,8 +148,7 @@ pub struct Change {
 }
 
 impl Table {
-    pub async fn open(dir: PathBuf, cache: Arc<LanceCache>) -> Result<Self> {
-        let files = Files::new(dir, cache).await?;
+    pub async fn open(files: Files) -> Result<Self> {
         let manifest = files.read_manifest().await?;
         let mut segments = vec![];
         if let Some(manifest) = &manifest {
@@ -125,16 +160,24 @@ impl Table {
                 let file = file.ok_or(Error::internal("A fragment has no file"))?;
                 let info = infos.get(&file.path);
                 let info = info.ok_or(Error::internal("A fragment has no description"))?;
+                let is_local = files.is_local(&file.path);
+                if !is_local && files.remote.is_none() {
+                    let message = "Some records are only on S3, so ZO_S3_URI has to be set";
+                    return Err(Error::io(message));
+                }
                 segments.push(Arc::new(Segment {
                     name: file.path.clone(),
                     info: info.clone(),
                     file: file.clone(),
                     files: files.clone(),
                     is_obsolete: AtomicBool::new(false),
+                    is_local: AtomicBool::new(is_local),
+                    is_uploaded: AtomicBool::new(!is_local),
                 }));
             }
         }
-        let names: Vec<&str> = segments.iter().map(|segment| &*segment.name).collect();
+        let local = segments.iter().filter(|segment| segment.is_local());
+        let names: Vec<&str> = local.map(|segment| &*segment.name).collect();
         files.delete_unused(&names)?;
         Ok(Self {
             files,
@@ -143,6 +186,7 @@ impl Table {
                 manifest,
                 unsure: vec![],
             }),
+            uploads: tokio::sync::Mutex::default(),
         })
     }
 
@@ -183,6 +227,10 @@ impl Table {
         sizes.sum()
     }
 
+    pub fn local_bytes(&self) -> u64 {
+        self.segments().iter().map(|s| s.local_bytes()).sum()
+    }
+
     /// Writes a segment, which is part of the table only after a commit.
     pub async fn write(&self, schema: &Schema, batches: Batches, info: Info) -> Result<Segment> {
         let name = format!("{}.lance", Uuid::new_v4().simple());
@@ -196,6 +244,8 @@ impl Table {
                 file,
                 files: self.files.clone(),
                 is_obsolete: AtomicBool::new(true),
+                is_local: AtomicBool::new(true),
+                is_uploaded: AtomicBool::new(false),
             }),
             Err(error) => {
                 self.files.delete(&name);
@@ -286,10 +336,127 @@ impl Table {
         Ok(())
     }
 
+    /// Whether S3 has something else than this table.
+    pub async fn is_upload_due(&self) -> bool {
+        let segments = self.segments();
+        match &*self.uploads.lock().await {
+            None => true,
+            Some(uploads) => {
+                segments.len() != uploads.listed.len() || segments.iter().any(|s| !s.is_uploaded())
+            }
+        }
+    }
+
+    /// Brings the copy on S3 up to date. Returns the number of bytes sent.
+    pub async fn upload(&self, to: &Remote) -> Result<u64> {
+        let mut uploads = self.uploads.lock().await;
+        if uploads.is_none() {
+            *uploads = Some(self.read_uploads(to).await?);
+        }
+        let uploads = uploads.as_mut().expect("set above");
+        let mut sent = 0;
+        let mut last_commit = Instant::now();
+        for segment in self.segments().iter() {
+            if uploads.segments.contains(&segment.name) || segment.is_uploaded() {
+                continue;
+            }
+            let is_indexed = segment.is_indexed();
+            self.files.upload(to, &segment.name, is_indexed).await?;
+            uploads.segments.insert(segment.name.clone());
+            sent += segment.info.bytes + segment.info.index_bytes;
+            if last_commit.elapsed() > Duration::from_secs(60) {
+                self.commit_uploads(to, uploads).await?;
+                last_commit = Instant::now();
+            }
+        }
+        self.commit_uploads(to, uploads).await?;
+        Ok(sent)
+    }
+
+    async fn read_uploads(&self, to: &Remote) -> Result<Uploads> {
+        let manifest = to.read_manifest().await?;
+        let fragments = manifest.iter().flat_map(|m| m.fragments.iter());
+        let listed: HashSet<String> = fragments
+            .flat_map(|fragment| &fragment.files)
+            .map(|file| file.path.clone())
+            .collect();
+        for segment in self.segments().iter() {
+            if listed.contains(&segment.name) {
+                segment.is_uploaded.store(true, Ordering::Relaxed);
+            }
+        }
+        // an upload that a crash interrupted has to start again
+        for name in to.segments().await? {
+            let is_known = self.segments().iter().any(|s| s.name == name);
+            if !listed.contains(&name) && !is_known {
+                to.delete("data", &name).await?;
+                to.delete("text", &name).await?;
+            }
+        }
+        Ok(Uploads {
+            version: manifest.map_or(0, |manifest| manifest.version),
+            segments: listed.clone(),
+            listed,
+        })
+    }
+
+    /// Lists on S3 those segments of the table that are there, and deletes the others.
+    async fn commit_uploads(&self, to: &Remote, uploads: &mut Uploads) -> Result<()> {
+        let segments = self.segments();
+        let committed = self.committed.lock().unwrap().manifest.clone();
+        let Some(mut manifest) = committed else {
+            return Ok(());
+        };
+        let is_there = |fragment: &&Fragment| {
+            let name = fragment.files.first().map(|file| &file.path);
+            let segment = segments.iter().find(|s| Some(&s.name) == name);
+            segment.is_some_and(|s| uploads.segments.contains(&s.name) || !s.is_local())
+        };
+        let fragments: Vec<Fragment> = manifest
+            .fragments
+            .iter()
+            .filter(is_there)
+            .cloned()
+            .collect();
+        let files = fragments.iter().flat_map(|fragment| &fragment.files);
+        let listed: HashSet<String> = files.map(|file| file.path.clone()).collect();
+        if listed != uploads.listed {
+            let infos = segments.iter().filter(|s| listed.contains(&s.name));
+            let infos: HashMap<&str, &Info> = infos.map(|s| (&*s.name, &s.info)).collect();
+            let infos = serde_json::to_string(&infos)?;
+            manifest
+                .table_metadata_mut()
+                .insert(SEGMENTS.to_string(), infos);
+            manifest.fragments = Arc::new(fragments);
+            manifest.version = uploads.version + 1;
+            to.write_manifest(&mut manifest).await?;
+            uploads.version = manifest.version;
+            uploads.listed = listed;
+        }
+        for segment in segments.iter() {
+            if uploads.listed.contains(&segment.name) {
+                segment.is_uploaded.store(true, Ordering::Relaxed);
+            }
+        }
+        let is_unused = |name: &&String| !segments.iter().any(|s| s.name == **name);
+        let unused: Vec<String> = uploads.segments.iter().filter(is_unused).cloned().collect();
+        for name in unused.iter().filter(|name| !uploads.listed.contains(*name)) {
+            to.delete("data", name).await?;
+            to.delete("text", name).await?;
+            uploads.segments.remove(name);
+        }
+        Ok(())
+    }
+
     /// Neighbours that are small enough to become one segment.
     pub fn mergeable(&self, target: u64) -> Vec<Arc<Segment>> {
         let segments = self.segments();
-        let sizes: Vec<u64> = segments.iter().map(|segment| segment.info.raw).collect();
+        let size = |segment: &Arc<Segment>| match segment.is_local() {
+            true => segment.info.raw,
+            // not worth a download
+            false => target,
+        };
+        let sizes: Vec<u64> = segments.iter().map(size).collect();
         pick_merge(&sizes, target).map_or(vec![], |range| segments[range].to_vec())
     }
 }

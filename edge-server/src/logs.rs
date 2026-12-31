@@ -17,17 +17,16 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    path::PathBuf,
     sync::{Arc, Mutex, RwLock},
 };
 
 use arrow_array::{RecordBatch, new_null_array};
 use arrow_schema::{DataType, Field, Schema as ArrowSchema};
 use futures::{StreamExt, TryStreamExt, stream};
-use lance_core::{Result, cache::LanceCache, datatypes::Schema};
+use lance_core::{Result, datatypes::Schema};
 
 use crate::{
-    files::BATCH_ROWS,
+    files::{BATCH_ROWS, Files},
     index,
     record::{Chunk, Fields, Kind, OVERFLOW, Reader, TEXT_FIELDS, TIME, to_batch},
     table::{Change, Info, Segment, Segments, Table, merged_info},
@@ -77,8 +76,8 @@ fn base_schema() -> Result<Schema> {
 }
 
 impl Logs {
-    pub async fn open(org: &str, name: &str, dir: PathBuf, cache: Arc<LanceCache>) -> Result<Self> {
-        let table = Table::open(dir, cache).await?;
+    pub async fn open(org: &str, name: &str, files: Files) -> Result<Self> {
+        let table = Table::open(files).await?;
         let mut fields = vec![];
         for field in table.schema().iter().flat_map(|schema| &schema.fields) {
             let is_own = field.name == TIME || field.name == OVERFLOW;

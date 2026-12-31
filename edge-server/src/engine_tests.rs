@@ -20,27 +20,27 @@ use serde_json::{Map, Value, json};
 use super::*;
 use crate::{promql, promql::Output, search::Search};
 
-const T0: i64 = 1_700_000_000_000_000;
+pub(super) const T0: i64 = 1_700_000_000_000_000;
 
-fn config(dir: &Path) -> Config {
+pub(super) fn config(dir: &Path) -> Config {
     Config::for_test(dir)
 }
 
-async fn write(engine: &Engine, records: Value) {
+pub(super) async fn write(engine: &Engine, records: Value) {
     let (chunk, _) = record::parse(records.to_string().as_bytes(), now()).unwrap();
     let stream = "s".to_string();
     let data = Data::Logs { stream, chunk };
     engine.write("o".into(), data).await.unwrap();
 }
 
-async fn write_metric(engine: &Engine, minutes: Range<i64>) {
+pub(super) async fn write_metric(engine: &Engine, minutes: Range<i64>) {
     let chunk = metrics::Chunk::for_test("m", minutes.map(|m| (T0 + m * 60_000_000, m as f64)));
     let body = metrics::encode_for_test(&chunk);
     let data = Data::Metrics { chunk, body };
     engine.write("o".into(), data).await.unwrap();
 }
 
-async fn search(engine: &Engine, text: &str) -> Vec<Map<String, Value>> {
+pub(super) async fn search(engine: &Engine, text: &str) -> Vec<Map<String, Value>> {
     let logs = engine.log_stream("o", "s").unwrap();
     let search = Search::new(&logs, text, T0, T0 + (1 << 40));
     let records = search.records(0, 100_000).await.unwrap();
@@ -57,13 +57,13 @@ async fn search(engine: &Engine, text: &str) -> Vec<Map<String, Value>> {
     records
 }
 
-fn numbers(records: &[Map<String, Value>]) -> Vec<i64> {
+pub(super) fn numbers(records: &[Map<String, Value>]) -> Vec<i64> {
     let mut numbers: Vec<i64> = records.iter().map(|r| r["n"].as_i64().unwrap()).collect();
     numbers.sort_unstable();
     numbers
 }
 
-async fn samples(engine: &Engine) -> f64 {
+pub(super) async fn samples(engine: &Engine) -> f64 {
     let metrics = engine.metrics("o").unwrap();
     let time = T0 + 1000 * 60_000_000;
     let output = promql::query(Some(&metrics), "count_over_time(m[2000m])", &[time]).await;
@@ -74,7 +74,7 @@ async fn samples(engine: &Engine) -> f64 {
 }
 
 /// Records with common, rare and missing words, and with fields of changing types.
-fn log(n: i64) -> Value {
+pub(super) fn log(n: i64) -> Value {
     let levels = ["info", "error", "warn"];
     let words = [
         "timeout",
@@ -130,7 +130,7 @@ fn wal_files(dir: &Path) -> usize {
 }
 
 /// The thread of the log keeps the engine alive, so only its lock is given back.
-async fn stop(engine: Arc<Engine>) {
+pub(super) async fn stop(engine: Arc<Engine>) {
     engine._lock.unlock().unwrap();
 }
 

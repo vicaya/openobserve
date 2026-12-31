@@ -15,6 +15,8 @@
 
 use std::{env, path::PathBuf, str::FromStr, time::Duration};
 
+use crate::remote::Remote;
+
 const MB: u64 = 1 << 20;
 
 #[derive(Clone, Debug)]
@@ -31,6 +33,8 @@ pub struct Config {
     /// None for most of the space that is free at the first start.
     pub max_disk: Option<u64>,
     pub max_age: Option<Duration>,
+    /// Where on S3 all records go, so that the local disk needs only the newest.
+    pub remote: Option<Remote>,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -65,6 +69,10 @@ impl Config {
             flush_interval: Duration::from_secs(number("ZO_MAX_FILE_RETENTION_TIME", 600)?),
             max_disk: (max_disk > 0).then_some(max_disk * MB),
             max_age: (days > 0).then_some(Duration::from_secs(days * 86_400)),
+            remote: match var("ZO_S3_URI") {
+                Some(uri) => Some(Remote::from_env(&uri).map_err(|e| format!("ZO_S3_URI: {e}"))?),
+                None => None,
+            },
         })
     }
 }
@@ -82,6 +90,7 @@ impl Config {
             flush_interval: Duration::from_secs(600),
             max_disk: None,
             max_age: None,
+            remote: None,
         }
     }
 }

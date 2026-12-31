@@ -367,7 +367,9 @@ mod tests {
         const ROWS: u32 = 30_000;
         let dir = tempfile::tempdir().unwrap();
         let cache = Arc::new(lance_core::cache::LanceCache::no_cache());
-        let files = Files::new(dir.path().to_path_buf(), cache).await.unwrap();
+        let files = Files::new(dir.path().to_path_buf(), None, cache)
+            .await
+            .unwrap();
         builder(0..ROWS, 0).write(&files, "whole").await.unwrap();
         let mut sources = vec![];
         for (index, start) in (0..ROWS).step_by(3000).enumerate() {

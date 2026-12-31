@@ -25,6 +25,7 @@ mod logs;
 mod metrics;
 mod promql;
 mod record;
+mod remote;
 mod search;
 mod table;
 mod wal;
@@ -87,10 +88,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
         max >> 20
     );
     let maintenance = tokio::spawn(engine.clone().maintain());
+    let uploads = tokio::spawn(engine.clone().upload());
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         result = axum::serve(listener, http::router(engine, config)) => result?,
         result = maintenance => result?,
+        result = uploads => result?,
         // everything acknowledged is on the disk, and clients send the rest again
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}

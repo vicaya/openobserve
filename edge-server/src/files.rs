@@ -13,7 +13,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-//! Lance files and tables on the local disk. Everything is durable once a function returns.
+//! Lance files and tables on the local disk, where everything is durable once a function returns.
+//! Data files that are no longer there are read from S3.
 
 use std::{collections::HashMap, fs, io, path::PathBuf, pin::Pin, sync::Arc};
 
@@ -43,6 +44,8 @@ use lance_table::{
 };
 use object_store::path::Path;
 
+use crate::remote::Remote;
+
 pub const BATCH_ROWS: usize = 8192;
 const VERSION: ConcreteFileVersion = ConcreteFileVersion::V2_2;
 
@@ -55,6 +58,7 @@ pub struct Files {
     root: Path,
     store: Arc<ObjectStore>,
     cache: Arc<LanceCache>,
+    pub remote: Option<Remote>,
 }
 
 fn delete(result: io::Result<()>) {
@@ -66,7 +70,7 @@ fn delete(result: io::Result<()>) {
 }
 
 impl Files {
-    pub async fn new(dir: PathBuf, cache: Arc<LanceCache>) -> Result<Self> {
+    pub async fn new(dir: PathBuf, remote: Option<Remote>, cache: Arc<LanceCache>) -> Result<Self> {
         let options = HashMap::from([("local_fsync".into(), "true".into())]);
         let params = ObjectStoreParams {
             storage_options_accessor: Some(Arc::new(StorageOptionsAccessor::with_static_options(
@@ -83,6 +87,7 @@ impl Files {
             root,
             store,
             cache,
+            remote,
         })
     }
 
@@ -159,6 +164,20 @@ impl Files {
         Ok(())
     }
 
+    pub fn is_local(&self, name: &str) -> bool {
+        self.dir.join("data").join(name).exists()
+    }
+
+    pub async fn upload(&self, to: &Remote, name: &str, is_indexed: bool) -> Result<()> {
+        if is_indexed {
+            to.upload(&self.dir.join("text").join(name), "text", name)
+                .await?;
+        }
+        to.upload(&self.dir.join("data").join(name), "data", name)
+            .await
+    }
+
+    /// Deletes the local files of a segment.
     pub fn delete(&self, name: &str) {
         delete(fs::remove_file(self.dir.join("data").join(name)));
         delete(fs::remove_file(self.dir.join("text").join(name)));
@@ -233,14 +252,21 @@ impl Files {
         rows: Option<&[u32]>,
         batch_rows: usize,
     ) -> Result<Batches> {
-        let path = self.root.clone().join(dir).join(name);
-        let scheduler = ScanScheduler::new(
-            self.store.clone(),
-            SchedulerConfig::max_bandwidth(&self.store),
-        );
-        let file = scheduler
-            .open_file(&path, &CachedFileSize::unknown())
-            .await?;
+        let open = async |store: &Arc<ObjectStore>, root: &Path| {
+            let path = root.clone().join(dir).join(name);
+            let config = SchedulerConfig::max_bandwidth(store);
+            let scheduler = ScanScheduler::new(store.clone(), config);
+            let file = scheduler
+                .open_file(&path, &CachedFileSize::unknown())
+                .await?;
+            Result::Ok((path, file))
+        };
+        let (path, file) = match (open(&self.store, &self.root).await, &self.remote) {
+            (Err(_), Some(remote)) if !self.dir.join(dir).join(name).exists() => {
+                open(&remote.store, &remote.root).await?
+            }
+            (local, _) => local?,
+        };
         let reader = FileReader::try_open(
             file,
             None,

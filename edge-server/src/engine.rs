@@ -22,7 +22,7 @@ use std::{
     fs::{self, File},
     io,
     os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -37,9 +37,11 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::{
     config::Config,
+    files::Files,
     logs::Logs,
     metrics::{self, Metrics},
     record,
+    remote::Remote,
     table::{Segment, Table},
     wal::{self, Wal},
 };
@@ -49,6 +51,8 @@ const MAX_BATCH: usize = 8 << 20;
 /// memory, while all samples have to fit into it.
 const LOGS_SEGMENT: u64 = 64 << 20;
 const METRICS_SEGMENT: u64 = 16 << 20;
+const MIN_UPLOAD_RETRY: Duration = Duration::from_secs(5);
+const MAX_UPLOAD_RETRY: Duration = Duration::from_secs(120);
 const LOGS: u8 = 1;
 const METRICS: u8 = 2;
 /// A bit set on the kind of a record whose body is compressed.
@@ -135,6 +139,9 @@ pub struct Engine {
     memory: AtomicUsize,
     wal_bytes: AtomicU64,
     wake: Notify,
+    upload_wake: Notify,
+    /// What marks an address on S3 as belonging to this server.
+    owner_id: String,
     _lock: File,
 }
 
@@ -261,6 +268,11 @@ impl Engine {
             None => default_max_disk(dir, free_space(dir)?)?,
         };
 
+        let owner_id = match &config.remote {
+            Some(remote) => remote.claim(dir).await?,
+            None => String::new(),
+        };
+
         let (sender, receiver) = mpsc::channel();
         let mut engine = Self {
             cache: Arc::new(LanceCache::with_capacity(config.memory_limit)),
@@ -271,6 +283,8 @@ impl Engine {
             memory: AtomicUsize::new(0),
             wal_bytes: AtomicU64::new(0),
             wake: Notify::new(),
+            upload_wake: Notify::new(),
+            owner_id,
             _lock: lock,
             config,
         };
@@ -284,12 +298,13 @@ impl Engine {
         Ok(engine)
     }
 
-    fn logs_dir(&self, org: &str, stream: &str) -> PathBuf {
-        self.config.data_dir.join("logs").join(org).join(stream)
-    }
-
-    fn metrics_dir(&self, org: &str) -> PathBuf {
-        self.config.data_dir.join("metrics").join(org)
+    async fn files(&self, path: &[&str]) -> Result<Files> {
+        let dir = path
+            .iter()
+            .fold(self.config.data_dir.clone(), |dir, name| dir.join(name));
+        let remote = self.config.remote.clone();
+        let remote = remote.map(|r| path.iter().fold(r, |remote, name| remote.join(name)));
+        Files::new(dir, remote, self.cache.clone()).await
     }
 
     async fn open_logs(&self, org: &str, stream: &str) -> Result<Arc<Logs>> {
@@ -297,8 +312,8 @@ impl Engine {
         if let Some(logs) = self.logs.read().unwrap().get(&key) {
             return Ok(logs.clone());
         }
-        let dir = self.logs_dir(org, stream);
-        let logs = Logs::open(org, stream, dir, self.cache.clone()).await?;
+        let files = self.files(&["logs", org, stream]).await?;
+        let logs = Logs::open(org, stream, files).await?;
         let mut all = self.logs.write().unwrap();
         Ok(all.entry(key).or_insert(Arc::new(logs)).clone())
     }
@@ -307,7 +322,8 @@ impl Engine {
         if let Some(metrics) = self.metrics.read().unwrap().get(org) {
             return Ok(metrics.clone());
         }
-        let metrics = Metrics::open(org, self.metrics_dir(org), self.cache.clone()).await?;
+        let files = self.files(&["metrics", org]).await?;
+        let metrics = Metrics::open(org, files).await?;
         let mut all = self.metrics.write().unwrap();
         Ok(all
             .entry(org.to_string())
@@ -521,6 +537,7 @@ impl Engine {
             if let Err(error) = self.tidy().await {
                 eprintln!("Old records cannot be tidied up: {error}");
             }
+            self.upload_wake.notify_one();
         }
     }
 
@@ -565,11 +582,57 @@ impl Engine {
         self.enforce_limits(0).await
     }
 
+    /// Keeps S3 up to date, for as long as the server runs.
+    pub async fn upload(self: Arc<Self>) {
+        let Some(remote) = &self.config.remote else {
+            return std::future::pending().await;
+        };
+        let mut retry = MIN_UPLOAD_RETRY;
+        loop {
+            match self.upload_all(remote).await {
+                Ok(sent) => {
+                    if sent > 0 {
+                        println!("Uploaded {} KB", sent >> 10);
+                    }
+                    retry = MIN_UPLOAD_RETRY;
+                    self.upload_wake.notified().await;
+                }
+                Err(error) => {
+                    eprintln!("Records cannot be uploaded, which will be tried again: {error}");
+                    // many servers that lose their connection together must not return together
+                    let random = f64::from(uuid::Uuid::new_v4().as_bytes()[0]) / 255.0;
+                    tokio::time::sleep(retry.mul_f64(0.5 + random / 2.0)).await;
+                    retry = (retry * 2).min(MAX_UPLOAD_RETRY);
+                }
+            }
+        }
+    }
+
+    async fn upload_all(&self, remote: &Remote) -> Result<u64> {
+        let mut due = vec![];
+        for store in self.stores() {
+            if store.table().is_upload_due().await {
+                due.push(store);
+            }
+        }
+        if due.is_empty() {
+            return Ok(0);
+        }
+        remote.check_owner(&self.owner_id).await?;
+        let mut sent = 0;
+        for store in due {
+            let table = store.table();
+            let to = table.files.remote.as_ref().expect("set for all tables");
+            sent += table.upload(to).await?;
+        }
+        Ok(sent)
+    }
+
     pub fn disk_usage(&self) -> (u64, u64) {
         let tables = self
             .stores()
             .iter()
-            .map(|store| store.table().bytes())
+            .map(|store| store.table().local_bytes())
             .sum::<u64>();
         (
             tables + self.wal_bytes.load(Ordering::Relaxed),
@@ -578,8 +641,14 @@ impl Engine {
     }
 
     /// Deletes the oldest segments until `needed` more bytes fit, and those past the age limit.
+    /// With S3, only copies of what is there make room, and it is an error if that is too little.
     async fn enforce_limits(&self, needed: u64) -> Result<()> {
         let mut excess = (self.disk_usage().0 + needed).saturating_sub(self.max_disk);
+        let has_remote = self.config.remote.is_some();
+        if has_remote {
+            // others can fill the disk too
+            excess = excess.max(needed.saturating_sub(free_space(&self.config.data_dir)?));
+        }
         let max_age = self.config.max_age;
         let oldest = max_age.map_or(i64::MIN, |age| now() - age.as_micros() as i64);
         let mut segments: Vec<(usize, Arc<Segment>)> = vec![];
@@ -590,12 +659,22 @@ impl Engine {
         }
         segments.sort_by_key(|(_, segment)| segment.info.end);
         let mut remove: BTreeMap<usize, Vec<Arc<Segment>>> = BTreeMap::new();
+        let mut is_waiting = false;
         for (index, segment) in segments {
-            if excess == 0 && segment.info.end >= oldest {
+            let is_old = segment.info.end < oldest;
+            if excess == 0 && !is_old {
                 break;
             }
-            excess = excess.saturating_sub(segment.info.bytes + segment.info.index_bytes);
-            remove.entry(index).or_default().push(segment);
+            let bytes = segment.local_bytes();
+            if is_old || !has_remote {
+                remove.entry(index).or_default().push(segment);
+            } else if !segment.is_uploaded() {
+                is_waiting = true;
+                continue;
+            } else if segment.is_local() {
+                segment.evict();
+            }
+            excess = excess.saturating_sub(bytes);
         }
         for (index, segments) in remove {
             println!(
@@ -604,6 +683,11 @@ impl Engine {
                 stores[index].name()
             );
             stores[index].table().remove(segments).await?;
+        }
+        if excess > 0 && is_waiting {
+            self.upload_wake.notify_one();
+            let message = "The disk limit is reached, and older records still have to go to S3";
+            return Err(io::Error::other(message).into());
         }
         Ok(())
     }
@@ -638,3 +722,7 @@ impl Engine {
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "remote_tests.rs"]
+mod remote_tests;
